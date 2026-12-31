@@ -85,7 +85,7 @@ priv fn look_up(mut app: App, sent: Submission) -> Found needs { std.sys.Fs, std
     let .Active { tenant, site } = resolved else { return .Done { answer: answer(plain(404, "not found"), "", .Unmatched) } }
     let target = parse_path(sent.path)
     let .Show { lang, page } = target else { return .Done { answer: answer(plain(404, "not found"), tenant.id, .Unmatched) } }
-    if !(page is .SignIn) && !(page is .SignUp) && !(page is .SignOut) {
+    if !(page is .SignIn) && !(page is .SignUp) && !(page is .SignOut) && !(page is .DeleteAccount) {
         return .Done { answer: answer(plain(405, "method not allowed"), tenant.id, .Unmatched) }
     }
     if !same_origin(sent.origin, sent.host) { return .Done { answer: answer(plain(403, "forbidden"), tenant.id, .Auth) } }
@@ -94,6 +94,16 @@ priv fn look_up(mut app: App, sent: Submission) -> Found needs { std.sys.Fs, std
     if page is .SignOut {
         lekhapoth.store.end_session(mut app.registry.sites[site], token_hash(session_token(sent.cookie)), now_ms)?
         return .Done { answer: answer(signed("/$code", session_cookie("", 0)), tenant.id, .Auth) }
+    }
+    if page is .DeleteAccount {
+        let held = lekhapoth.store.session_user(mut app.registry.sites[site], token_hash(session_token(sent.cookie)), now_ms)?
+        let .Some(user) = held else { return .Done { answer: answer(signed("/$code/signin", session_cookie("", 0)), tenant.id, .Auth) } }
+        if throttled(mut app, "auth ${tenant.id} @${user.email}", AUTH_WEIGHT, std.sys.Clock.now()) > 0 {
+            return .Done { answer: answer(plain(429, "too many tries"), tenant.id, .Auth) }
+        }
+        let stored = if user.account_id.is_empty() { user.password_hash.clone() } else { lekhapoth.tenant.Registry.member_password(mut app.registry, user.account_id, tenant.id)? }
+        let name = lekhapoth.tenant.Registry.site_name(mut app.registry, tenant, site)?
+        return .Proceed { tenant: tenant.id.clone(), site, lang, name, action: page.clone(), email: user.email.clone(), user_id: user.id.clone(), stored, local: false }
     }
     if page is .SignUp && lekhapoth.store.setting(mut app.registry.sites[site], "feature.registration")? == .Some("false") {
         return .Done { answer: answer(plain(404, "not found"), tenant.id, .Unmatched) }
@@ -147,6 +157,15 @@ priv fn finish_sign_in(mut app: App, tenant: str, site: u64, lang: lekhapoth.i18
     begin(mut app, tenant, site, lang, user_id)?
 }
 
+/// Closes the account now and leaves the erasing to the worker.
+priv fn close_account(mut app: App, tenant: str, site: u64, lang: lekhapoth.i18n.Lang, user_id: str) -> Answer needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
+    let now_ms = std.sys.Clock.wall().ns / 1_000_000
+    // Queued first: a job for an account that is still open does nothing.
+    lekhapoth.tenant.Registry.enqueue(mut app.registry, tenant, "erase_account", std.json.encode(lekhapoth.worker.Erase { user: user_id.clone() }), now_ms)?
+    lekhapoth.store.close_user(mut app.registry.sites[site], user_id, now_ms)?
+    answer(signed("/${lekhapoth.i18n.Lang.code(lang)}", session_cookie("", 0)), tenant, .Auth)
+}
+
 priv fn broken() -> Answer needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("sign-in failed: internal error")
     answer(plain(500, "internal error"), "", .Unmatched)
@@ -163,6 +182,17 @@ pub fn submit(app: std.sync.Shared<std.sync.Mutex<App>>, sent: Submission) -> An
         .Done { answer: done } => done.clone()
         .Proceed { tenant, site, lang, name, action, email, user_id, stored, local } => {
             let password = form_field(sent.body, "password")
+            if action is .DeleteAccount {
+                if password.len() > PASSWORD_MAX || !lekhapoth.domain.verify_password(password, stored) {
+                    let page = shown(401, lang, name, "/account", lekhapoth.i18n.tr(lang, .Account), account_content(lang, "", email, lekhapoth.i18n.tr(lang, .BadSignIn)))
+                    return answer(http.Response.with_header(page, "cache-control", "private, no-store"), tenant, .Auth)
+                }
+                let done: Option<Answer> = std.sync.Shared.with_mutex(app, { mut a =>
+                    let got: Option<Answer> = try close_account(mut a, tenant, site, lang, user_id)
+                    got
+                })
+                return done ?? broken()
+            }
             if action is .SignIn {
                 let usable = !user_id.is_empty() && !stored.is_empty() && password.len() <= PASSWORD_MAX
                 let matched = lekhapoth.domain.verify_password(if usable { password } else { "" }, if usable { stored } else { NO_SUCH_USER })

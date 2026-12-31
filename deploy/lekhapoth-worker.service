@@ -1,0 +1,16 @@
+[Unit]
+Description=Lekha Poth worker (jobs)
+# Started and stopped together with the server, so update.sh handles both and
+# nothing writes while the databases are backed up.
+PartOf=lekhapoth.service
+After=lekhapoth.service
+
+[Service]
+ExecStart=%h/lekhapoth/current/lekhapoth worker %h/lekhapoth/data
+Restart=always
+RestartSec=5
+# Exit 2 is "unknown command": a rolled-back release without a worker.
+RestartPreventExitStatus=2
+UMask=0077
+NoNewPrivileges=yes
+MemoryMax=200M

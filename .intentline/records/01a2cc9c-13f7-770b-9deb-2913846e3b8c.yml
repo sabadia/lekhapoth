@@ -1,0 +1,77 @@
+schema_version: 1
+id: 01a2cc9c-13f7-770b-9deb-2913846e3b8c
+status: draft
+created_at: '2026-12-31T14:58:30Z'
+updated_at: '2026-12-31T14:58:30Z'
+affirmed_at: null
+affirmed_by: null
+author:
+  kind: human
+  name: null
+  tool: null
+goal: Run queued work in a second process and erase deleted accounts without pausing page serving
+constraints: []
+rejected: []
+assumptions: []
+falsifier: ''
+evidence: []
+links:
+- path: deploy/README.md
+  start_line: null
+  end_line: null
+- path: deploy/install.sh
+  start_line: null
+  end_line: null
+- path: deploy/lekhapoth-worker.service
+  start_line: null
+  end_line: null
+- path: deploy/lekhapoth.service
+  start_line: null
+  end_line: null
+- path: i18n/messages.blood
+  start_line: null
+  end_line: null
+- path: main.blood
+  start_line: null
+  end_line: null
+- path: observe/log.blood
+  start_line: null
+  end_line: null
+- path: scripts/ci/smoke.sh
+  start_line: null
+  end_line: null
+- path: store/erase.blood
+  start_line: null
+  end_line: null
+- path: store/jobs.blood
+  start_line: null
+  end_line: null
+- path: tenant/registry.blood
+  start_line: null
+  end_line: null
+- path: web/auth.blood
+  start_line: null
+  end_line: null
+- path: web/auth_tests.blood
+  start_line: null
+  end_line: null
+- path: web/pages.blood
+  start_line: null
+  end_line: null
+- path: web/route.blood
+  start_line: null
+  end_line: null
+- path: web/server.blood
+  start_line: null
+  end_line: null
+- path: worker/worker.blood
+  start_line: null
+  end_line: null
+- path: worker/worker_tests.blood
+  start_line: null
+  end_line: null
+adr: null
+risks: []
+source:
+  kind: flags
+  ref: null

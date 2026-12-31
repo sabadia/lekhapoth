@@ -11,7 +11,7 @@ pub fn reply(command: str) -> Option<str> {
     }
 }
 
-const USAGE: str = "usage: lekhapoth version\n       lekhapoth serve DATA_DIR [PORT]\n       lekhapoth import-pg DATA_DIR TENANT_ID DUMP.jsonl\n       lekhapoth tenant add DATA_DIR ID adult|general HOSTNAME NAME [bn|en]\n       lekhapoth tenant host DATA_DIR ID HOSTNAME\n       lekhapoth tenant indexing DATA_DIR ID on|off\n"
+const USAGE: str = "usage: lekhapoth version\n       lekhapoth serve DATA_DIR [PORT]\n       lekhapoth worker DATA_DIR\n       lekhapoth import-pg DATA_DIR TENANT_ID DUMP.jsonl\n       lekhapoth tenant add DATA_DIR ID adult|general HOSTNAME NAME [bn|en]\n       lekhapoth tenant host DATA_DIR ID HOSTNAME\n       lekhapoth tenant indexing DATA_DIR ID on|off\n"
 
 const DEFAULT_PORT: u16 = 8080
 
@@ -47,6 +47,18 @@ fn run_serve(data_dir: str, port: u16) -> u8 needs { std.sys.Host, std.tasks.Tas
         }
         _ => {
             std.sys.Stdio.eprintln("serve: could not start")
+            1
+        }
+    }
+}
+
+fn run_worker(data_dir: str) -> u8 needs { std.sys.Host } {
+    try {
+        lekhapoth.worker.run(data_dir)?
+        0
+    } catch {
+        _ => {
+            std.sys.Stdio.eprintln("worker: stopped by a database or input/output error")
             1
         }
     }
@@ -145,6 +157,7 @@ pub fn main() -> u8 fails { std.sys.IoError } {
             let port = if args.len() == 3 { parse_port(args[2]) } else { Option<u16>.Some(DEFAULT_PORT) }
             if port is .Some(p) { return run_serve(args[1], p) }
         }
+        if command == "worker" && args.len() == 2 { return run_worker(args[1]) }
         if command == "import-pg" && args.len() == 4 { return run_import(args[1], args[2], args[3]) }
         if command == "tenant" && (args.len() == 7 || args.len() == 8) && args[1] == "add" {
             let language = if args.len() == 8 { args[7].clone() } else { "bn" }

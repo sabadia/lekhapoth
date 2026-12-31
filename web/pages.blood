@@ -239,13 +239,20 @@ pub fn sign_in_content(lang: lekhapoth.i18n.Lang, email: str, problem: str) -> s
 pub fn sign_up_content(lang: lekhapoth.i18n.Lang, email: str, problem: str) -> str { account_form(lang, true, email, problem) }
 
 /// Who is signed in, with the way out.
-pub fn account_content(lang: lekhapoth.i18n.Lang, name: str, email: str) -> str {
+pub fn account_content(lang: lekhapoth.i18n.Lang, name: str, email: str, problem: str) -> str {
     let b = html.Buffer.new()
     b.element("h1", [], t(lang, .Account))
     b.element("p", [], name)
     b.element("p", [("class", "meta")], email)
     b.open("form", [("method", "post"), ("action", "${base(lang)}/signout")])
     b.element("button", [("class", "button"), ("type", "submit")], t(lang, .SignOut))
+    b.close("form")
+    b.element("h2", [], t(lang, .DeleteAccount))
+    b.element("p", [("class", "meta")], t(lang, .DeleteWarning))
+    if !problem.is_empty() { b.element("p", [("class", "problem"), ("role", "alert")], problem) }
+    b.open("form", [("class", "account"), ("method", "post"), ("action", "${base(lang)}/delete-account")])
+    labelled_input(mut b, t(lang, .Password), "password", "password", "", "current-password")
+    b.element("button", [("class", "button"), ("type", "submit")], t(lang, .DeleteAccount))
     b.close("form")
     b.to_str()
 }

@@ -1,0 +1,43 @@
+namespace lekhapoth.store
+
+// Account deletion in one tenant, in two steps: `close_user` is immediate, and
+// the worker then calls `erase_user`.
+
+/// Stops the account at once: no sign-in and no live session.
+pub fn close_user(mut db: bsqlite.Database, user_id: str, now_ms: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let params: Vec<bsqlite.OwnedVal> = [.Int(now_ms), .Int(now_ms), text(user_id)]
+    let _ = bsqlite.Database.exec_params(mut db, "UPDATE users SET status = 'deleted', deleted_at = ?, updated_at = ? WHERE id = ?", params.view_of())?
+    let sessions: Vec<bsqlite.OwnedVal> = [.Int(now_ms), text(user_id)]
+    let _ = bsqlite.Database.exec_params(mut db, "UPDATE refresh_tokens SET revoked_at = ?, revoked_reason = 'logout' WHERE user_id = ? AND revoked_at IS NULL", sessions.view_of())?
+}
+
+/// Removes everything personal from a closed account and keeps an empty row for
+/// the records that point at it. Returns the multi-tenant account it belonged
+/// to, or empty. Running it twice does nothing more.
+pub fn erase_user(mut db: bsqlite.Database, user_id: str) -> str needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let by_id: Vec<bsqlite.OwnedVal> = [text(user_id)]
+    let rows = bsqlite.Database.query_params(mut db, "SELECT email, account_id FROM users WHERE id = ? AND status = 'deleted'", by_id.view_of())?
+    if rows.cell(0, 0).is_none() { return "" }
+    let email = column(rows, 0, 0)?
+    let account = column(rows, 0, 1)?
+    for table in ["refresh_tokens", "email_tokens", "api_keys", "user_collections", "user_history", "reactions", "follows", "user_roles"] {
+        let _ = bsqlite.Database.exec_params(mut db, "DELETE FROM $table WHERE user_id = ?", by_id.view_of())?
+    }
+    // A hash keeps the column unique without keeping the address.
+    let gone = if email.ends_with("@deleted.invalid") {
+        email
+    } else {
+        let digest = std.crypto.sha256(std.bytes.of_str(email).view_of())
+        "deleted+${std.enc.hex_str(digest)}-$user_id@deleted.invalid"
+    }
+    let params: Vec<bsqlite.OwnedVal> = [text(gone), text(user_id)]
+    let _ = bsqlite.Database.exec_params(mut db, "UPDATE users SET email = ?, password_hash = NULL, account_id = NULL, handle = NULL, display_name = '', bio = NULL, avatar_asset_id = NULL, preferences = '{}', email_verified_at = NULL, last_login_at = NULL WHERE id = ?", params.view_of())?
+    account
+}
+
+/// Drops sessions and email links that can no longer be used.
+pub fn purge_expired(mut db: bsqlite.Database, before_ms: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let params: Vec<bsqlite.OwnedVal> = [.Int(before_ms)]
+    let _ = bsqlite.Database.exec_params(mut db, "DELETE FROM refresh_tokens WHERE expires_at < ?", params.view_of())?
+    let _ = bsqlite.Database.exec_params(mut db, "DELETE FROM email_tokens WHERE expires_at < ?", params.view_of())?
+}

@@ -1,6 +1,7 @@
 [Unit]
 Description=Lekha Poth
 After=network-online.target
+Wants=lekhapoth-worker.service
 
 [Service]
 Environment=LEKHAPOTH_BIND=127.0.0.1 LEKHAPOTH_PORT=8790

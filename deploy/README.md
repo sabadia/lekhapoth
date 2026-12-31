@@ -36,3 +36,11 @@ registration off with the setting `feature.registration` = `false` (no screen
 for it yet). Two passwords are checked at a time, on their own threads, so
 pages keep being served meanwhile. A sign-in costs ten tries of the
 per-visitor budget, and each address has its own budget as well.
+
+## Worker
+
+`lekhapoth worker DATA_DIR` runs queued jobs: account deletion and a daily
+tidying of expired sessions, email links and old jobs. `lekhapoth-worker.service`
+starts and stops with `lekhapoth.service`. An installation made before the
+worker existed needs `sh deploy/install.sh` once more, then
+`systemctl --user restart lekhapoth.service`. Its log is `data/logs/worker.log`.
