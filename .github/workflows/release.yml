@@ -1,0 +1,74 @@
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Rebuild and re-upload the artifacts of an existing release (vX.Y.Z)
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release-please:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+      actions: write
+    outputs:
+      created: ${{ steps.rp.outputs.release_created }}
+      tag: ${{ steps.rp.outputs.tag_name }}
+    steps:
+      - uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc # v5.0.4
+        id: rp
+      # A PR opened with GITHUB_TOKEN triggers no workflows, so start CI on it.
+      - if: steps.rp.outputs.prs_created == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR: ${{ steps.rp.outputs.pr }}
+        run: gh workflow run ci.yml --ref "$(printf '%s' "$PR" | jq -r .headBranchName)"
+
+  artifacts:
+    needs: release-please
+    if: always() && (needs.release-please.outputs.created == 'true' || github.event_name == 'workflow_dispatch')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, arch: x86_64 }
+          - { runner: ubuntu-24.04-arm, arch: arm64 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ needs.release-please.outputs.tag || inputs.tag }}
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.TAG }}
+      - uses: ./.github/actions/setup-blood
+      - env:
+          BLOOD_CPU: generic # the VPS CPU may be older than the runner's
+        run: |
+          mkdir dist
+          blood build lekhapoth.main -o dist/lekhapoth
+          dist/lekhapoth
+          tar -czf "lekhapoth-linux-$ARCH.tar.gz" -C dist lekhapoth
+          sha256sum "lekhapoth-linux-$ARCH.tar.gz" > "SHA256SUMS-$ARCH.txt"
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$TAG" "lekhapoth-linux-$ARCH.tar.gz" "SHA256SUMS-$ARCH.txt" --clobber
