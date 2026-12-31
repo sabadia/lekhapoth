@@ -346,11 +346,27 @@ layer Site(app: std.sync.Shared<std.sync.Mutex<App>>): http.Exchange needs { std
     }
 }
 
-/// Serves every tenant on a loopback port until the process is stopped.
-pub fn serve(move app: App, port: u16) needs { std.sys.Host } fails { std.sys.IoError, http.RouteConflict } {
+/// An IPv4 address to listen on, in host byte order. Never every interface: the
+/// server trusts `CF-Connecting-IP`, so only the tunnel may reach it.
+pub fn parse_bind(text: str) -> Option<u32> {
+    let parts = text.split(".")
+    if parts.len() != 4 { return .None }
+    let out: u64 = 0
+    for i in 0..4 {
+        let part: Option<u64> = try std.num.parse_u64(parts[i])
+        let .Some(n) = part else { return .None }
+        if n > 255 { return .None }
+        out = out * 256 + n
+    }
+    if out == 0 { return .None }
+    .Some(out.to_u32())
+}
+
+/// Serves every tenant on `addr:port` until the process is stopped.
+pub fn serve(move app: App, addr: u32, port: u16) needs { std.sys.Host } fails { std.sys.IoError, http.RouteConflict } {
     let shared = std.sync.Shared.new_mutex<App>(move app)
     defer std.sync.Shared.release_mutex_with(move shared, { move a => App.close(move a) })
     provide { http.SseHub.None, http.WorkerLane.None, Site(shared), http.Ticker.None, http.PipeLane.None } {
-        http.serve_exchange(port)?
+        http.serve_exchange(port, http.ServeOptions { addr })?
     }
 }

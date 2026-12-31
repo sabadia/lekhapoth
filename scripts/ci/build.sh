@@ -11,5 +11,6 @@ blood build lekhapoth.main -o "$out/lekhapoth"
 "$out/lekhapoth" version
 cp -R assets "$out/assets"
 LEKHAPOTH_ASSETS="$out/assets" sh "$(dirname "$0")/smoke.sh" "$out/lekhapoth"
+sh "$(dirname "$0")/../../deploy/update_test.sh" "$out/lekhapoth" "$out/assets"
 tar -czf "lekhapoth-linux-$arch.tar.gz" -C "$out" lekhapoth assets
 sha256sum "lekhapoth-linux-$arch.tar.gz" >"SHA256SUMS-$arch.txt"

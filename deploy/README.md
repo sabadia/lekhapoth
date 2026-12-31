@@ -1,0 +1,28 @@
+# Deployment
+
+The server pulls its own releases, so GitHub holds no key to it. It runs as systemd user units; no root, Docker or database server.
+
+```sh
+sh deploy/install.sh
+~/lekhapoth/update.sh            # first release, without waiting for the timer
+~/lekhapoth/current/lekhapoth tenant add ~/lekhapoth/data ID adult HOSTNAME NAME
+```
+
+Needs `curl`, `sqlite3`, `flock` and `sha256sum`.
+
+## Settings
+
+`~/lekhapoth/env`, one `NAME=value` per line:
+
+| Name | Default | |
+|---|---|---|
+| `LEKHAPOTH_BIND` | `127.0.0.1` | The one address to listen on |
+| `LEKHAPOTH_PORT` | `8790` | |
+
+If `cloudflared` runs on the host, keep the default and point the tunnel at `http://127.0.0.1:8790`. If it runs in a Docker network, set `LEKHAPOTH_BIND` to that network's gateway (`docker network inspect NAME`) and point the tunnel there. Containers on that network can then reach the server and are trusted to say who the visitor is.
+
+## Updates and rollback
+
+Every 15 minutes `update.sh` looks for a new release. It checks the archive's SHA-256, stops the server, copies every database with `VACUUM INTO` to `~/lekhapoth/backups/`, switches, and asks each tenant for `/healthz`. If a tenant that answered before does not, it restores the previous version and databases and marks the release with `failed-vX.Y.Z`; delete that file to try it again. The site is down for a few seconds during an update.
+
+The backups are on the same disk as the data. Copy them elsewhere to survive the disk.

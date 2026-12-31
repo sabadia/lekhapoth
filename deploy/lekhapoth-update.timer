@@ -1,0 +1,10 @@
+[Unit]
+Description=Look for a new Lekha Poth release
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=15min
+RandomizedDelaySec=60
+
+[Install]
+WantedBy=timers.target

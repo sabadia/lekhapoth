@@ -1,0 +1,18 @@
+[Unit]
+Description=Lekha Poth
+After=network-online.target
+
+[Service]
+Environment=LEKHAPOTH_BIND=127.0.0.1 LEKHAPOTH_PORT=8790
+EnvironmentFile=-%h/lekhapoth/env
+Environment=LEKHAPOTH_ASSETS=%h/lekhapoth/current/assets
+ExecStart=%h/lekhapoth/current/lekhapoth serve %h/lekhapoth/data ${LEKHAPOTH_PORT}
+Restart=always
+# Also covers the Docker network not being up yet when binding to its gateway.
+RestartSec=5
+UMask=0077
+NoNewPrivileges=yes
+MemoryMax=400M
+
+[Install]
+WantedBy=default.target

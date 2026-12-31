@@ -1,0 +1,7 @@
+[Unit]
+Description=Install the newest Lekha Poth release
+
+[Service]
+Type=oneshot
+ExecStart=%h/lekhapoth/update.sh
+UMask=0077
