@@ -1,0 +1,76 @@
+namespace lekhapoth.store
+
+
+priv fn org(id: str, rating: lekhapoth.domain.Rating) -> Tenant {
+    Tenant { id: id.clone(), name: "নমুনা $id", rating, suspended: false, default_language: "bn" }
+}
+
+test "a host resolves to its own tenant and to no other" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("control")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let db = open("${dir.path()}/control.db")?
+        defer bsqlite.Database.close(move db)
+        migrate(mut db, control_migrations().view_of())?
+        add_tenant(mut db, org("first", .Adult), 1)?
+        add_tenant(mut db, org("second", .General), 1)?
+        add_host(mut db, "First.example", "first")?
+        add_host(mut db, "second.example", "second")?
+
+        assert tenant_by_host(mut db, "first.example:443")? == .Some(org("first", .Adult))
+        assert tenant_by_host(mut db, "second.example")? == .Some(org("second", .General))
+        assert tenant_by_host(mut db, "third.example")? == .None
+        assert tenant_by_host(mut db, "aaa.example")? == .None
+        assert tenant_by_host(mut db, "' OR 1=1 --")? == .None
+    }
+}
+
+test "a taken hostname or tenant id, or a bad one, is refused" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("control")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let db = open("${dir.path()}/control.db")?
+        defer bsqlite.Database.close(move db)
+        migrate(mut db, control_migrations().view_of())?
+        add_tenant(mut db, org("first", .Adult), 1)?
+        add_tenant(mut db, org("second", .Adult), 1)?
+        add_host(mut db, "a.example", "first")?
+
+        let taken_host: Option<()> = try add_host(mut db, "A.example", "second")
+        let taken_id: Option<()> = try add_tenant(mut db, org("first", .General), 2)
+        let bad_id: Option<()> = try add_tenant(mut db, org("../x", .General), 2)
+        let no_tenant: Option<()> = try add_host(mut db, "b.example", "third")
+        assert taken_host.is_none() && taken_id.is_none() && bad_id.is_none() && no_tenant.is_none()
+        assert tenant_by_host(mut db, "a.example")? == .Some(org("first", .Adult))
+    }
+}
+
+test "migrations run once, roll back on error and refuse a newer database" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("control")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let db = open("${dir.path()}/control.db")?
+        defer bsqlite.Database.close(move db)
+        migrate(mut db, control_migrations().view_of())?
+        add_tenant(mut db, org("kept", .Adult), 1)?
+        migrate(mut db, control_migrations().view_of())?
+        assert version(mut db)? == 1
+
+        let broken = control_migrations()
+        broken.push("CREATE TABLE half (id INTEGER); CREATE TABLE tenants (id INTEGER)")
+        let broke: Option<()> = try migrate(mut db, broken.view_of())
+        assert broke.is_none()
+        assert version(mut db)? == 1
+        assert bsqlite.Database.query(mut db, "SELECT name FROM sqlite_master WHERE name = 'half'")?.is_empty()
+
+        let none: Vec<str> = []
+        let newer: Option<()> = try migrate(mut db, none.view_of())
+        assert newer.is_none()
+    }
+}
+
+test "an unreadable rating keeps the age gate on" {
+    assert stored_rating("general") == .General
+    assert stored_rating("kids") == .Adult
+    assert stored_rating("") == .Adult
+}
