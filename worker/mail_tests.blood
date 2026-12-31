@@ -1,0 +1,36 @@
+namespace lekhapoth.worker
+
+test "a message keeps Bangla intact and cannot grow extra headers or recipients" {
+    let mail = Mail { to: "a@example.com", purpose: "reset", link: "https://one.example/bn/reset?token=abc", site: "লেখা\r\nBcc: x@y.com", lang: "bn" }
+    let text = message(mail, "noreply@example.com") ?? ""
+    assert text.contains("To: <a@example.com>\r\n")
+    assert !text.contains("Bcc:") && !text.contains("লেখা")
+    assert text.contains("Subject: =?UTF-8?B?")
+    for bad in ["a@example.com,b@example.com", "a@example.com\r\nBcc: x@y.com", "<a@example.com>", "nobody"] {
+        assert message(Mail { to: bad.clone(), purpose: "reset", link: "l", site: "S", lang: "en" }, "n@example.com").is_none()
+    }
+    assert message(Mail { to: "a@example.com", purpose: "other", link: "l", site: "S", lang: "en" }, "n@example.com").is_none()
+    assert sender_address("LekhaPoth <noreply@example.com>") == "noreply@example.com"
+    assert sender_address("noreply@example.com") == "noreply@example.com"
+}
+
+test "the message is piped to msmtp and the password is never an argument" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("mail")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let fake = "${dir.path()}/msmtp"
+        std.sys.write_text(fake, "#!/bin/sh\nprintf '%s\\n' \"$$@\" > '${dir.path()}/args'\ncat > '${dir.path()}/message'\n")?
+        let chmod = std.sys.command("chmod")
+        std.sys.arg(mut chmod, "+x")
+        std.sys.arg(mut chmod, fake.clone())
+        let _ = std.sys.Process.run(chmod)?
+        let config = MailConfig { program: fake.clone(), host: "smtp.example", port: "587", user: "u", sender: "n@example.com" }
+        assert deliver(config, "a@example.com", "hello")?
+        assert std.sys.Fs.read_text("${dir.path()}/message")? == "hello"
+        let args = std.sys.Fs.read_text("${dir.path()}/args")?
+        assert args.contains("--tls-starttls=on") && args.contains("printenv APP_SMTP_PASSWORD") && args.contains("--\na@example.com")
+
+        std.sys.write_text(fake, "#!/bin/sh\ncat >/dev/null\nexit 1\n")?
+        assert !deliver(config, "a@example.com", "hello")?
+    }
+}

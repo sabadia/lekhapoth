@@ -71,6 +71,24 @@ starts and stops with `lekhapoth.service`. An installation made before the
 worker existed needs `sh deploy/install.sh` once more, then
 `systemctl --user restart lekhapoth.service`. Its log is `data/logs/worker.log`.
 
+## Email
+
+Sign-up confirmation and password reset are sent by the worker through `msmtp`
+(`apt install msmtp`; answer No to AppArmor support). Put the settings in
+`~/lekhapoth/mail.env`, mode 600, then restart `lekhapoth.service`:
+
+```
+APP_EMAIL_BACKEND=smtp
+APP_EMAIL_FROM="Name <noreply@example.com>"
+APP_SMTP_HOST=smtp.example.com
+APP_SMTP_PORT=587
+APP_SMTP_USER=...
+APP_SMTP_PASSWORD=...
+```
+
+Without them the worker says so at start and queued messages fail after five
+tries. No `msmtp` configuration file is used.
+
 ## Offline reading
 
 A chapter has a "Save for offline" button. It keeps a copy of the chapter text

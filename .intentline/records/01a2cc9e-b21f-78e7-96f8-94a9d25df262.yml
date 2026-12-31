@@ -1,0 +1,68 @@
+schema_version: 1
+id: 01a2cc9e-b21f-78e7-96f8-94a9d25df262
+status: draft
+created_at: '2026-12-31T15:01:22Z'
+updated_at: '2026-12-31T15:01:22Z'
+affirmed_at: null
+affirmed_by: null
+author:
+  kind: human
+  name: null
+  tool: null
+goal: Let readers confirm their address and reset a forgotten password by email, without the server holding the mail password
+constraints: []
+rejected: []
+assumptions: []
+falsifier: ''
+evidence: []
+links:
+- path: deploy/README.md
+  start_line: null
+  end_line: null
+- path: deploy/install.sh
+  start_line: null
+  end_line: null
+- path: deploy/lekhapoth-worker.service
+  start_line: null
+  end_line: null
+- path: i18n/messages.blood
+  start_line: null
+  end_line: null
+- path: store/email_tokens.blood
+  start_line: null
+  end_line: null
+- path: web/auth.blood
+  start_line: null
+  end_line: null
+- path: web/mail_forms.blood
+  start_line: null
+  end_line: null
+- path: web/mail_forms_tests.blood
+  start_line: null
+  end_line: null
+- path: web/pages.blood
+  start_line: null
+  end_line: null
+- path: web/route.blood
+  start_line: null
+  end_line: null
+- path: web/server.blood
+  start_line: null
+  end_line: null
+- path: worker/mail.blood
+  start_line: null
+  end_line: null
+- path: worker/mail_tests.blood
+  start_line: null
+  end_line: null
+- path: worker/worker.blood
+  start_line: null
+  end_line: null
+- path: worker/worker_tests.blood
+  start_line: null
+  end_line: null
+adr: null
+risks: []
+source:
+  kind: flags
+  ref: null

@@ -1,0 +1,78 @@
+namespace lekhapoth.web
+
+/// The token in the newest queued email of this kind.
+priv fn mailed(mut control: bsqlite.Database, purpose: str) -> str needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed, std.json.Bad } {
+    let rows = bsqlite.Database.query(mut control, "SELECT payload FROM jobs WHERE kind = 'send_email' AND payload LIKE '%\"purpose\":\"$purpose\"%' ORDER BY id DESC LIMIT 1")?
+    let payload = if rows.cell(0, 0) is .Some(value) {
+        if value is .Text(bytes) { std.text.from_utf8_slice(bytes.view_of())? } else { "" }
+    } else {
+        ""
+    }
+    if payload.is_empty() { return "" }
+    let mail = std.json.decode<lekhapoth.worker.Mail>(payload)?
+    let parts = mail.link.split("token=")
+    if parts.len() == 2 { parts[1].clone() } else { "" }
+}
+
+priv fn mail_count(mut control: bsqlite.Database) -> u64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = bsqlite.Database.query(mut control, "SELECT COUNT(*) FROM jobs WHERE kind = 'send_email'")?
+    if rows.cell(0, 0) is .Some(value) {
+        if value is .Int(n) { return n.to_u64() }
+    }
+    0
+}
+
+test "an address is confirmed by its link once, and only on its own tenant" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("mail")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let control = lekhapoth.tenant.open_control(dir.path())?
+        defer bsqlite.Database.close(move control)
+        lekhapoth.store.create_tenant(mut control, org("first", "First"), "first.example", 1)?
+        lekhapoth.store.create_tenant(mut control, org("second", "Second"), "second.example", 1)?
+        let shared = std.sync.Shared.new_mutex<App>(serving(dir.path())?)
+        defer std.sync.Shared.release_mutex_with(move shared, { move a => App.close(move a) })
+
+        assert submit(shared, form("first.example", "/en/signup", "name=A&email=a%40example.com&password=long+enough+password")).response.status == 303
+        let token = mailed(mut control, "verify")?
+        assert !token.is_empty()
+        let posted_token = "token=$token"
+        assert submit(shared, form("second.example", "/en/verify", posted_token)).response.status == 400
+        assert submit(shared, form("first.example", "/en/verify", posted_token)).response.status == 200
+        assert submit(shared, form("first.example", "/en/verify", posted_token)).response.status == 400
+        let db = lekhapoth.tenant.open_site(dir.path(), "first")?
+        defer bsqlite.Database.close(move db)
+        let rows = bsqlite.Database.query(mut db, "SELECT 1 FROM users WHERE email_verified_at IS NOT NULL")?
+        assert rows.cell(0, 0).is_some()
+    }
+}
+
+test "a reset link sets a new password, ends old sessions and says nothing about who exists" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("mail")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let control = lekhapoth.tenant.open_control(dir.path())?
+        defer bsqlite.Database.close(move control)
+        lekhapoth.store.create_tenant(mut control, org("first", "First"), "first.example", 1)?
+        let shared = std.sync.Shared.new_mutex<App>(serving(dir.path())?)
+        defer std.sync.Shared.release_mutex_with(move shared, { move a => App.close(move a) })
+
+        let session = cookie_of(submit(shared, form("first.example", "/en/signup", "name=A&email=a%40example.com&password=long+enough+password")).response)
+        let before = mail_count(mut control)?
+        let unknown = submit(shared, form("first.example", "/en/forgot", "email=nobody%40example.com")).response
+        assert mail_count(mut control)? == before
+        let known = submit(shared, form("first.example", "/en/forgot", "email=a%40example.com")).response
+        assert unknown.status == 200 && known.status == 200 && body_of(unknown)? == body_of(known)?
+        // Asked again at once: no second message.
+        let _ = submit(shared, form("first.example", "/en/forgot", "email=a%40example.com"))
+        assert mail_count(mut control)? == before + 1
+
+        let token = mailed(mut control, "reset")?
+        assert submit(shared, form("first.example", "/en/reset", "token=$token&password=short")).response.status == 400
+        assert submit(shared, form("first.example", "/en/reset", "token=$token&password=a+brand+new+password")).response.status == 303
+        assert submit(shared, form("first.example", "/en/reset", "token=$token&password=another+new+password")).response.status == 400
+        assert account_page(shared, "first.example", session) == 302
+        assert submit(shared, form("first.example", "/en/signin", "email=a%40example.com&password=long+enough+password")).response.status == 401
+        assert submit(shared, form("first.example", "/en/signin", "email=a%40example.com&password=a+brand+new+password")).response.status == 303
+    }
+}

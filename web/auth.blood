@@ -85,7 +85,7 @@ priv fn look_up(mut app: App, sent: Submission) -> Found needs { std.sys.Fs, std
     let .Active { tenant, site } = resolved else { return .Done { answer: answer(plain(404, "not found"), "", .Unmatched) } }
     let target = parse_path(sent.path)
     let .Show { lang, page } = target else { return .Done { answer: answer(plain(404, "not found"), tenant.id, .Unmatched) } }
-    if !(page is .SignIn) && !(page is .SignUp) && !(page is .SignOut) && !(page is .DeleteAccount) {
+    if !(page is .SignIn) && !(page is .SignUp) && !(page is .SignOut) && !(page is .DeleteAccount) && !(page is .Forgot) && !(page is .Reset) && !(page is .Verify) {
         return .Done { answer: answer(plain(405, "method not allowed"), tenant.id, .Unmatched) }
     }
     if !same_origin(sent.origin, sent.host) { return .Done { answer: answer(plain(403, "forbidden"), tenant.id, .Auth) } }
@@ -94,6 +94,26 @@ priv fn look_up(mut app: App, sent: Submission) -> Found needs { std.sys.Fs, std
     if page is .SignOut {
         lekhapoth.store.end_session(mut app.registry.sites[site], token_hash(session_token(sent.cookie)), now_ms)?
         return .Done { answer: answer(signed("/$code", session_cookie("", 0)), tenant.id, .Auth) }
+    }
+    if page is .Forgot || page is .Verify || page is .Reset {
+        let name = lekhapoth.tenant.Registry.site_name(mut app.registry, tenant, site)?
+        if page is .Forgot {
+            let sent_answer: Option<Answer> = try forgot(mut app, sent, tenant.id, site, lang, name)
+            return .Done { answer: sent_answer ?? answer(plain(500, "internal error"), tenant.id, .Auth) }
+        }
+        if page is .Verify {
+            let checked: Option<Answer> = try verify(mut app, sent, tenant.id, site, lang, name)
+            return .Done { answer: checked ?? answer(plain(500, "internal error"), tenant.id, .Auth) }
+        }
+        if throttled(mut app, "auth ${tenant.id} ${sent.client}", AUTH_WEIGHT, std.sys.Clock.now()) > 0 {
+            return .Done { answer: answer(plain(429, "too many tries"), tenant.id, .Auth) }
+        }
+        let link_hash = token_hash(form_field(sent.body, "token"))
+        let owner = lekhapoth.store.email_token_user(mut app.registry.sites[site], link_hash, "reset_password", now_ms)?
+        let .Some(user_id) = owner else {
+            return .Done { answer: answer(notice(400, lang, name, "/reset", lekhapoth.i18n.tr(lang, .NewPassword), lekhapoth.i18n.tr(lang, .LinkExpired)), tenant.id, .Auth) }
+        }
+        return .Proceed { tenant: tenant.id.clone(), site, lang, name, action: page.clone(), email: "", user_id, stored: link_hash, local: true }
     }
     if page is .DeleteAccount {
         let held = lekhapoth.store.session_user(mut app.registry.sites[site], token_hash(session_token(sent.cookie)), now_ms)?
@@ -143,10 +163,11 @@ priv fn begin(mut app: App, tenant: str, site: u64, lang: lekhapoth.i18n.Lang, u
     answer(signed("/${lekhapoth.i18n.Lang.code(lang)}/account", session_cookie(token, SESSION_SECONDS)), tenant, .Auth)
 }
 
-priv fn join(mut app: App, tenant: str, site: u64, lang: lekhapoth.i18n.Lang, email: str, display_name: str, hash: str) -> Option<Answer> needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { bsqlite.Error, std.os.Errno, std.Malformed } {
+priv fn join(mut app: App, tenant: str, site: u64, host: str, name: str, lang: lekhapoth.i18n.Lang, email: str, display_name: str, hash: str) -> Option<Answer> needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { bsqlite.Error, std.os.Errno, std.Malformed } {
     let id = random_id()?
     let now_ms = std.sys.Clock.wall().ns / 1_000_000
     if !lekhapoth.store.create_user(mut app.registry.sites[site], id, email, display_name, hash, now_ms)? { return .None }
+    send_link(mut app, tenant, site, host, lang, id, email, name, "verify_email")?
     .Some(begin(mut app, tenant, site, lang, id)?)
 }
 
@@ -186,9 +207,23 @@ pub fn submit(app: std.sync.Shared<std.sync.Mutex<App>>, sent: Submission) -> An
         .Done { answer: done } => done.clone()
         .Proceed { tenant, site, lang, name, action, email, user_id, stored, local } => {
             let password = form_field(sent.body, "password")
+            if action is .Reset {
+                if password.len() < PASSWORD_MIN || password.len() > PASSWORD_MAX {
+                    let form = shown(400, lang, name, "/reset", lekhapoth.i18n.tr(lang, .NewPassword), reset_content(lang, form_field(sent.body, "token"), lekhapoth.i18n.tr(lang, .SignUpRules)))
+                    return answer(http.Response.with_header(form, "cache-control", "private, no-store"), tenant, .Auth)
+                }
+                let salt: Option<Vec<u8>> = try std.sys.Random.bytes(16)
+                let .Some(s) = salt else { return broken() }
+                let .Some(hash) = lekhapoth.domain.hash_password(password, s.view_of()) else { return broken() }
+                let done: Option<Answer> = std.sync.Shared.with_mutex(app, { mut a =>
+                    let got: Option<Answer> = try finish_reset(mut a, tenant, site, lang, name, stored, hash)
+                    got
+                })
+                return done ?? broken()
+            }
             if action is .DeleteAccount {
                 if password.len() > PASSWORD_MAX || !lekhapoth.domain.verify_password(password, stored) {
-                    let page = shown(401, lang, name, "/account", lekhapoth.i18n.tr(lang, .Account), account_content(lang, "", email, lekhapoth.i18n.tr(lang, .BadSignIn)))
+                    let page = shown(401, lang, name, "/account", lekhapoth.i18n.tr(lang, .Account), account_content(lang, "", email, lekhapoth.i18n.tr(lang, .BadSignIn), true))
                     return answer(http.Response.with_header(page, "cache-control", "private, no-store"), tenant, .Auth)
                 }
                 let done: Option<Answer> = std.sync.Shared.with_mutex(app, { mut a =>
@@ -222,7 +257,7 @@ pub fn submit(app: std.sync.Shared<std.sync.Mutex<App>>, sent: Submission) -> An
             let .Some(s) = salt else { return broken() }
             let .Some(hash) = lekhapoth.domain.hash_password(password, s.view_of()) else { return broken() }
             let done: Option<Option<Answer>> = std.sync.Shared.with_mutex(app, { mut a =>
-                let got: Option<Option<Answer>> = try join(mut a, tenant, site, lang, email, display, hash)
+                let got: Option<Option<Answer>> = try join(mut a, tenant, site, sent.host, name, lang, email, display, hash)
                 got
             })
             let .Some(joined) = done else { return broken() }

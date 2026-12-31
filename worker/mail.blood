@@ -1,0 +1,103 @@
+namespace lekhapoth.worker
+
+// Sends one message through msmtp. The password reaches msmtp through its
+// environment, never on a command line or in a file.
+
+/// The job payload of an email.
+@derive(std.Json)
+pub struct Mail {
+    pub to: str,
+    /// `verify` or `reset`.
+    pub purpose: str,
+    pub link: str,
+    pub site: str,
+    pub lang: str,
+}
+
+pub struct MailConfig {
+    /// The msmtp program.
+    pub program: str,
+    pub host: str,
+    pub port: str,
+    pub user: str,
+    /// The sending address alone.
+    pub sender: str,
+}
+
+/// The address inside `Name <address>`, or the whole text.
+pub fn sender_address(from: str) -> str {
+    let parts = from.split("<")
+    let tail = parts[parts.len() - 1].clone()
+    let inner = tail.split(">")
+    inner[0].trim().clone()
+}
+
+/// The settings from the environment, when mail is set up.
+pub fn mail_config() -> Option<MailConfig> needs { std.sys.Env } {
+    if (std.sys.Env.var("APP_EMAIL_BACKEND") ?? "") != "smtp" { return .None }
+    let host = std.sys.Env.var("APP_SMTP_HOST") ?? ""
+    let user = std.sys.Env.var("APP_SMTP_USER") ?? ""
+    let sender = sender_address(std.sys.Env.var("APP_EMAIL_FROM") ?? "")
+    if host.is_empty() || user.is_empty() || sender.is_empty() { return .None }
+    .Some(MailConfig {
+        program: std.sys.Env.var("LEKHAPOTH_MSMTP") ?? "msmtp",
+        host, port: std.sys.Env.var("APP_SMTP_PORT") ?? "587", user, sender,
+    })
+}
+
+/// A header value as encoded words, so Bangla arrives intact and a line break
+/// in a site name cannot start another header.
+pub fn header_text(value: str) -> str {
+    let out = ""
+    let from: u64 = 0
+    while from < value.len() {
+        let to = if value.len() - from > 42 { value.floor_char_boundary(from + 42) } else { value.len() }
+        if !out.is_empty() { out.push("\r\n ") }
+        let chunk = std.bytes.of_str(value[from..to])
+        out.push("=?UTF-8?B?${std.enc.base64_str(chunk.view_of(), .Standard)}?=")
+        from = to
+    }
+    out
+}
+
+/// The whole message, or `None` for an address that must not be written into a
+/// header or a kind of mail that does not exist.
+pub fn message(mail: Mail, sender: str) -> Option<str> {
+    let .Some(to) = lekhapoth.domain.normalize_email(mail.to) else { return .None }
+    for odd in [",", ";", "<", ">", "\""] {
+        if to.contains(odd) { return .None }
+    }
+    let lang = lekhapoth.i18n.parse_lang(mail.lang) ?? .Bn
+    let (subject, intro) = if mail.purpose == "verify" {
+        (lekhapoth.i18n.tr(lang, .VerifySubject), lekhapoth.i18n.tr(lang, .VerifyMail))
+    } else if mail.purpose == "reset" {
+        (lekhapoth.i18n.tr(lang, .ResetSubject), lekhapoth.i18n.tr(lang, .ResetMail))
+    } else {
+        return .None
+    }
+    let body = std.bytes.of_str("$intro\r\n\r\n${mail.link}\r\n")
+    let coded = std.enc.base64_str(body.view_of(), .Standard)
+    let out = "From: ${header_text(mail.site)} <$sender>\r\nTo: <$to>\r\nSubject: ${header_text("${mail.site}: $subject")}\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n"
+    let at: u64 = 0
+    while at < coded.len() {
+        let end = std.num.min(at + 76, coded.len())
+        out.push(coded[at..end])
+        out.push("\r\n")
+        at = end
+    }
+    .Some(out)
+}
+
+/// Hands the message to msmtp. `false` when it was not accepted.
+priv fn deliver(config: MailConfig, to: str, text: str) -> bool needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command(config.program)
+    let starttls = if config.port == "465" { "off" } else { "on" }
+    for arg in ["--host=${config.host}", "--port=${config.port}", "--auth=on", "--user=${config.user}", "--passwordeval=printenv APP_SMTP_PASSWORD", "--tls=on", "--tls-starttls=$starttls", "--from=${config.sender}", "--timeout=15", "--", to.clone()] {
+        std.sys.arg(mut cmd, arg.clone())
+    }
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true })?
+    let written: Option<()> = try std.sys.IoChild.write_all(mut child, std.bytes.of_str(text).view_of())
+    std.sys.IoChild.close_stdin(mut child)
+    let status = std.sys.IoChild.wait(move child)?
+    written is .Some(()) && status == std.sys.Exit.Code { code: 0 }
+}

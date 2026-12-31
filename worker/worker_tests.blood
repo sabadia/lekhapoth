@@ -32,7 +32,7 @@ test "a closed account is emptied by the worker, an open one is left alone" {
         }
         let log = lekhapoth.observe.Log.worker("${dir.path()}/logs", 1)
         for _ in 0..5 {
-            let _ = run_one(mut control, dir.path(), mut log, 100)?
+            let _ = run_one(mut control, dir.path(), mut log, .None, 100)?
         }
 
         assert count(mut db, "SELECT COUNT(*) FROM users WHERE id = 'u1' AND email LIKE 'deleted+%@deleted.invalid' AND display_name = '' AND password_hash IS NULL")? == 1

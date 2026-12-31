@@ -1,0 +1,82 @@
+namespace lekhapoth.web
+
+// Confirming an address and resetting a forgotten password, by one-time links.
+
+priv const VERIFY_SECONDS: i64 = 86_400
+priv const RESET_SECONDS: i64 = 3600
+
+/// Makes a link for `user` and queues the message, unless one was just sent.
+priv fn send_link(mut app: App, tenant: str, site: u64, host: str, lang: lekhapoth.i18n.Lang, user_id: str, email: str, name: str, purpose: str) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { bsqlite.Error, std.os.Errno } {
+    let token = std.enc.base64_str(std.sys.Random.bytes(32)?.view_of(), .UrlNoPad)
+    let now_ms = std.sys.Clock.wall().ns / 1_000_000
+    let id = random_id()?
+    let life = if purpose == "verify_email" { VERIFY_SECONDS } else { RESET_SECONDS }
+    if !lekhapoth.store.issue_email_token(mut app.registry.sites[site], id, user_id, purpose, token_hash(token), now_ms, now_ms + life * 1000)? { return }
+    let short = if purpose == "verify_email" { "verify" } else { "reset" }
+    let code = lekhapoth.i18n.Lang.code(lang)
+    let mail = lekhapoth.worker.Mail { to: email.clone(), purpose: short, link: "${origin_of(host)}/$code/$short?token=$token", site: name.clone(), lang: code.clone() }
+    lekhapoth.tenant.Registry.enqueue(mut app.registry, tenant, "send_email", std.json.encode(mail), now_ms)?
+}
+
+/// A page holding only a title and a sentence.
+priv fn notice(status: u16, lang: lekhapoth.i18n.Lang, name: str, path: str, title: str, body: str) -> http.Response {
+    let response = shown(status, lang, name, path, title, message_content(lang, title, body))
+    http.Response.with_header(move response, "cache-control", "private, no-store")
+}
+
+/// Asking for a reset link. The answer is the same whether or not the address
+/// has an account.
+priv fn forgot(mut app: App, sent: Submission, tenant: str, site: u64, lang: lekhapoth.i18n.Lang, name: str) -> Answer needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { bsqlite.Error, std.Malformed, std.os.Errno } {
+    let email = lekhapoth.domain.normalize_email(form_field(sent.body, "email")) ?? ""
+    let now = std.sys.Clock.now()
+    if throttled(mut app, "auth ${tenant} ${sent.client}", AUTH_WEIGHT, now) > 0 {
+        return answer(plain(429, "too many tries"), tenant, .Auth)
+    }
+    if !email.is_empty() {
+        if lekhapoth.store.user_by_email(mut app.registry.sites[site], email)? is .Some(user) {
+            // A multi-tenant password is not reset from one tenant.
+            if user.active && user.account_id.is_empty() {
+                send_link(mut app, tenant, site, sent.host, lang, user.id, user.email, name, "reset_password")?
+            }
+        }
+    }
+    let title = lekhapoth.i18n.tr(lang, .ForgotPassword)
+    answer(notice(200, lang, name, "/forgot", title, lekhapoth.i18n.tr(lang, .LinkSent)), tenant, .Auth)
+}
+
+/// Confirming with the link's button, or asking for another link when signed in.
+priv fn verify(mut app: App, sent: Submission, tenant: str, site: u64, lang: lekhapoth.i18n.Lang, name: str) -> Answer needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { bsqlite.Error, std.Malformed, std.os.Errno } {
+    if throttled(mut app, "auth ${tenant} ${sent.client}", AUTH_WEIGHT, std.sys.Clock.now()) > 0 {
+        return answer(plain(429, "too many tries"), tenant, .Auth)
+    }
+    let now_ms = std.sys.Clock.wall().ns / 1_000_000
+    let title = lekhapoth.i18n.tr(lang, .ConfirmEmail)
+    let token = form_field(sent.body, "token")
+    if token.is_empty() {
+        let held = lekhapoth.store.session_user(mut app.registry.sites[site], token_hash(session_token(sent.cookie)), now_ms)?
+        let .Some(user) = held else { return answer(signed("/${lekhapoth.i18n.Lang.code(lang)}/signin", session_cookie("", 0)), tenant, .Auth) }
+        send_link(mut app, tenant, site, sent.host, lang, user.id, user.email, name, "verify_email")?
+        return answer(notice(200, lang, name, "/verify", title, lekhapoth.i18n.tr(lang, .LinkSent)), tenant, .Auth)
+    }
+    let taken = lekhapoth.store.take_email_token(mut app.registry.sites[site], token_hash(token), "verify_email", now_ms)?
+    let .Some(user_id) = taken else {
+        return answer(notice(400, lang, name, "/verify", title, lekhapoth.i18n.tr(lang, .LinkExpired)), tenant, .Auth)
+    }
+    lekhapoth.store.mark_email_verified(mut app.registry.sites[site], user_id, now_ms)?
+    answer(notice(200, lang, name, "/verify", title, lekhapoth.i18n.tr(lang, .EmailConfirmed)), tenant, .Auth)
+}
+
+/// Stores the new password if the link is still good, and ends every session.
+priv fn finish_reset(mut app: App, tenant: str, site: u64, lang: lekhapoth.i18n.Lang, name: str, link_hash: str, hash: str) -> Answer needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error, std.Malformed } {
+    let now_ms = std.sys.Clock.wall().ns / 1_000_000
+    let title = lekhapoth.i18n.tr(lang, .NewPassword)
+    let taken = lekhapoth.store.take_email_token(mut app.registry.sites[site], link_hash, "reset_password", now_ms)?
+    let .Some(user_id) = taken else {
+        return answer(notice(400, lang, name, "/reset", title, lekhapoth.i18n.tr(lang, .LinkExpired)), tenant, .Auth)
+    }
+    lekhapoth.store.set_password_hash(mut app.registry.sites[site], user_id, hash, now_ms)?
+    // Whoever had the old password is signed out; the link proved the address.
+    lekhapoth.store.end_all_sessions(mut app.registry.sites[site], user_id, now_ms)?
+    lekhapoth.store.mark_email_verified(mut app.registry.sites[site], user_id, now_ms)?
+    answer(signed("/${lekhapoth.i18n.Lang.code(lang)}/signin", session_cookie("", 0)), tenant, .Auth)
+}
