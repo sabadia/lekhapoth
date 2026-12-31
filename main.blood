@@ -69,8 +69,7 @@ fn run_import(data_dir: str, id: str, dump: str) -> u8 needs { std.sys.Host } {
         }
         let site = lekhapoth.tenant.open_site(data_dir, id)?
         defer bsqlite.Database.close(move site)
-        let lines = std.sys.Fs.read_text(dump)?
-        let report = lekhapoth.store.import_dump(mut site, rating, lines)?
+        let report = lekhapoth.store.import_dump(mut site, rating, dump)?
         let out = ""
         report.tables.for_each({ table, rows => out.push("$table $rows\n") })
         out.push("items with raw HTML: ${report.raw_html_items}\n")

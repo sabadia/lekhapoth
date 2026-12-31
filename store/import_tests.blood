@@ -14,6 +14,12 @@ priv fn dump_item(shelf_id: str, body: str) -> str {
     "{\"t\":\"content_items\",\"r\":{\"id\":\"i1\",\"kind\":\"text\",\"collection_id\":\"$shelf_id\",\"title\":\"পর্ব ১\",\"slug\":\"porbo-1\",\"sequence_number\":1,\"order_index\":1,\"synopsis\":\"\",\"body\":$quoted,\"body_format\":\"markdown\",\"word_count\":2,\"duration_seconds\":null,\"page_count\":null,\"primary_asset_id\":null,\"attributes\":{},\"status\":\"published\",\"visibility\":\"public\",\"content_rating\":\"safe\",\"language\":\"bn\",\"source_path\":null,\"content_sha256\":null,\"created_by\":null,\"published_at\":1,\"created_at\":1,\"updated_at\":1,\"deleted_at\":null,\"tags\":[\"নদী\",\"বৃষ্টি\"]},\"body_sha256\":\"$hash\"}"
 }
 
+priv fn dumped(dir: str, dump: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = "$dir/dump.jsonl"
+    std.sys.write_text(path, dump)?
+    path
+}
+
 priv fn dump_refusal(tenant: lekhapoth.domain.Rating, dump: str) -> str needs { std.sys.Host } fails { bsqlite.Error, std.os.Errno, std.sys.IoError, SchemaTooNew } {
     let dir = std.r#test.TempDir.with_prefix("import")?
     defer std.r#test.TempDir.close_quiet(move dir)
@@ -22,7 +28,7 @@ priv fn dump_refusal(tenant: lekhapoth.domain.Rating, dump: str) -> str needs { 
     migrate(mut db, site_migrations().view_of())?
     let outcome = ""
     try {
-        let _ = import_dump(mut db, tenant, dump)?
+        let _ = import_dump(mut db, tenant, dumped(dir.path(), dump)?)?
         outcome.push("imported")
     } catch {
         ImportRefused { line, reason } => outcome.push("$line: $reason")
@@ -44,7 +50,7 @@ test "a dump is imported whole, in any order, and counted" {
         migrate(mut db, site_migrations().view_of())?
         // The item comes before its collection and the collection before its author.
         let dump = "${dump_item("c1", "প্রথম <b>লাইন</b>\n'quote' \"double\" \\ end")}\n${dump_collection("safe")}\n${dump_user()}\n"
-        let report = import_dump(mut db, .General, dump)?
+        let report = import_dump(mut db, .General, dumped(dir.path(), dump)?)?
         assert report.tables.lookup("content_items") == .Some(1) && report.tables.lookup("users") == .Some(1)
         assert report.raw_html_items == 1
         let item = readable_item(mut db, "porbo-1", 100)?
@@ -54,7 +60,7 @@ test "a dump is imported whole, in any order, and counted" {
         let user = bsqlite.Database.query(mut db, "SELECT preferences, must_change_username FROM users")?
         assert column(user, 0, 0)? == "{\"theme\":\"dark\"}" && number(user, 0, 1) == 1
 
-        let again: Option<ImportReport> = try import_dump(mut db, .General, dump_user())
+        let again: Option<ImportReport> = try import_dump(mut db, .General, dumped(dir.path(), dump_user())?)
         assert again.is_none()
     }
 }
@@ -82,8 +88,17 @@ test "a database that already holds something is left alone" {
         migrate(mut db, site_migrations().view_of())?
         bsqlite.Database.exec(mut db, "INSERT INTO roles (id, name) VALUES ('r', 'custom')")?
         // Nothing here collides with the role, so only the guard can refuse it.
-        let outcome: Option<ImportReport> = try import_dump(mut db, .General, dump_user())
+        let outcome: Option<ImportReport> = try import_dump(mut db, .General, dumped(dir.path(), dump_user())?)
         assert outcome.is_none()
         assert bsqlite.Database.query(mut db, "SELECT 1 FROM users")?.is_empty()
+    }
+}
+
+test "lines longer than one read, and a last line without a newline, arrive whole" {
+    provide { std.sys.Host } {
+        let body = ""
+        for _ in 0..20000 { body.push("অ বর্ণমালা ") }
+        assert body.len() > 300000
+        assert dump_refusal(.General, "${dump_user()}\n\n${dump_collection("safe")}\n${dump_item("c1", body)}")? == "imported"
     }
 }

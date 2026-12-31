@@ -58,27 +58,56 @@ priv fn looks_like_html(body: str) -> bool {
     false
 }
 
-/// Imports a whole dump into an empty tenant database, all or nothing.
-pub fn import_dump(mut db: bsqlite.Database, tenant: lekhapoth.domain.Rating, dump: str) -> ImportReport needs { std.sys.Fs } fails { bsqlite.Error, ImportRefused } {
+
+/// Imports a whole dump into an empty tenant database, all or nothing. The file
+/// is read line by line, so memory does not grow with its size.
+pub fn import_dump(mut db: bsqlite.Database, tenant: lekhapoth.domain.Rating, path: str) -> ImportReport needs { std.sys.Fs } fails { bsqlite.Error, std.sys.IoError, ImportRefused } {
     let used = bsqlite.Database.query(mut db, "SELECT 1 FROM users UNION ALL SELECT 1 FROM roles UNION ALL SELECT 1 FROM collections LIMIT 1")?
     if !used.is_empty() { fail refused(0, "the tenant database is not empty") }
+    let fd = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close_quiet(move fd)
     let _ = bsqlite.Database.exec(mut db, "BEGIN IMMEDIATE; PRAGMA defer_foreign_keys = ON")?
     errdefer {
         let _: Option<bsqlite.Outcome> = try bsqlite.Database.exec(mut db, "ROLLBACK")
     }
     let report = ImportReport { tables: std.Map.new<str, u64>(), raw_html_items: 0 }
+    let pending = std.bytes.Bytes.new()
     let number_of_line: u64 = 0
-    for line in dump.lines() {
-        number_of_line += 1
-        if line.is_empty() { continue }
-        import_line(mut db, tenant, line, number_of_line, mut report) catch {
-            ImportRefused { line: at, reason } => fail refused(at, reason)
-            _ => fail refused(number_of_line, "the row could not be stored")
+    let at_end = false
+    while !at_end {
+        let held = pending.len()
+        at_end = std.sys.Fs.read_some(fd, mut pending)? == 0
+        // A dump need not end with a newline.
+        if at_end && !pending.is_empty() { pending.push_byte('\n') }
+        let start: u64 = 0
+        for i in held..pending.len() {
+            if pending.view_of()[i] != '\n' { continue }
+            number_of_line += 1
+            if i > start {
+                import_bytes(mut db, tenant, pending.view_of()[start..i], number_of_line, mut report)?
+            }
+            start = i + 1
+        }
+        if start > 0 {
+            let rest = std.bytes.Bytes.new()
+            rest.push_bytes(pending.view_of()[start..pending.len()])
+            pending = rest
         }
     }
     let committed: Option<bsqlite.Outcome> = try bsqlite.Database.exec(mut db, "COMMIT")
     if committed.is_none() { fail refused(0, "a row refers to another that is not in the dump") }
     report
+}
+
+/// One line of the dump; every failure comes out as a refusal naming it.
+priv fn import_bytes(mut db: bsqlite.Database, tenant: lekhapoth.domain.Rating, bytes: [u8], at: u64, mut report: ImportReport) needs { std.sys.Fs } fails { ImportRefused } {
+    try {
+        let line = std.text.from_utf8_slice(bytes)?
+        import_line(mut db, tenant, line, at, mut report)?
+    } catch {
+        ImportRefused { line, reason } => fail refused(line, reason)
+        _ => fail refused(at, "the row could not be stored")
+    }
 }
 
 priv fn import_line(mut db: bsqlite.Database, tenant: lekhapoth.domain.Rating, line: str, at: u64, mut report: ImportReport) needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed, ImportRefused } {
