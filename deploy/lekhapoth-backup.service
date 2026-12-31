@@ -1,0 +1,7 @@
+[Unit]
+Description=Back up the Lekha Poth databases
+
+[Service]
+Type=oneshot
+ExecStart=%h/lekhapoth/backup.sh
+UMask=0077

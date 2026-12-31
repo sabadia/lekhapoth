@@ -76,7 +76,9 @@ priv fn asset(assets: Vec<Asset>, name: str) -> Option<http.Response> {
         if assets[i].name != name { continue }
         let response = secured(http.Response.bytes(200, assets[i].bytes.clone()), assets[i].content_type)
         // Pages link assets with the release in the address, so they can be kept.
-        return .Some(http.Response.with_header(move response, "cache-control", "public, max-age=31536000, immutable"))
+        // The service worker keeps one address, so it is asked for again each time.
+        let kept = if name == "sw.js" { "no-cache" } else { "public, max-age=31536000, immutable" }
+        return .Some(http.Response.with_header(move response, "cache-control", kept))
     }
     .None
 }

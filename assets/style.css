@@ -73,6 +73,7 @@ h2 { font-size: 1.25rem; margin-top: 2rem; }
 .account label { display: grid; gap: 0.25rem; }
 .account input { border: 1px solid var(--border); border-radius: var(--radius); padding: 0.5rem; background: var(--background); color: var(--foreground); font: inherit; }
 .problem { border-left: 3px solid var(--primary); padding-left: 0.75rem; }
+.button[hidden] { display: none; }
 .person { border-top: 1px solid var(--border); padding-block: 0.75rem; }
 .inline { display: inline-flex; gap: 0.5rem; margin-right: 0.5rem; }
 .account fieldset { border: 1px solid var(--border); border-radius: var(--radius); display: grid; gap: 0.25rem; }

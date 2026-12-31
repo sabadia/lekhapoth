@@ -1,0 +1,74 @@
+schema_version: 1
+id: 01a2cca0-0b4d-7010-ba05-fe976bb25d61
+status: draft
+created_at: '2026-12-31T15:02:50Z'
+updated_at: '2026-12-31T15:02:50Z'
+affirmed_at: null
+affirmed_by: null
+author:
+  kind: human
+  name: null
+  tool: null
+goal: Daily verified database backups with optional off-site copy, and offline reading that never stores a page the server sent
+constraints: []
+rejected: []
+assumptions: []
+falsifier: ''
+evidence: []
+links:
+- path: assets/offline.js
+  start_line: null
+  end_line: null
+- path: assets/style.css
+  start_line: null
+  end_line: null
+- path: assets/sw.js
+  start_line: null
+  end_line: null
+- path: deploy/README.md
+  start_line: null
+  end_line: null
+- path: deploy/backup.sh
+  start_line: null
+  end_line: null
+- path: deploy/backup_test.sh
+  start_line: null
+  end_line: null
+- path: deploy/install.sh
+  start_line: null
+  end_line: null
+- path: deploy/lekhapoth-backup.service
+  start_line: null
+  end_line: null
+- path: deploy/lekhapoth-backup.timer
+  start_line: null
+  end_line: null
+- path: deploy/restore.sh
+  start_line: null
+  end_line: null
+- path: i18n/messages.blood
+  start_line: null
+  end_line: null
+- path: scripts/ci/build.sh
+  start_line: null
+  end_line: null
+- path: web/assets.blood
+  start_line: null
+  end_line: null
+- path: web/pages.blood
+  start_line: null
+  end_line: null
+- path: web/reader_tests.blood
+  start_line: null
+  end_line: null
+- path: web/route.blood
+  start_line: null
+  end_line: null
+- path: web/server.blood
+  start_line: null
+  end_line: null
+adr: null
+risks: []
+source:
+  kind: flags
+  ref: null

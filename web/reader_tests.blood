@@ -102,3 +102,10 @@ test "paths split into language and page" {
     assert parse_path("/wp-login.php") == .Missing { lang: .None }
     assert page_number("page=3") == 3 && page_number("x=1&page=0") == 1 && page_number("page=99999999999999999999") == 1
 }
+
+test "the offline scripts are served, and the service worker is never kept for long" {
+    let assets: Vec<Asset> = [Asset { name: "sw.js", content_type: "text/javascript; charset=utf-8", bytes: std.bytes.of_str("") }]
+    assert parse_path("/sw.js") == .Asset { name: "sw.js" }
+    let worker = asset(assets, "sw.js") ?? plain(404, "")
+    assert worker.status == 200 && http.Response.header(worker, "cache-control") == .Some("no-cache")
+}
