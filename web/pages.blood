@@ -230,6 +230,11 @@ priv fn account_form(lang: lekhapoth.i18n.Lang, joining: bool, email: str, probl
     if joining { b.element("p", [("class", "meta")], t(lang, .SignUpRules)) }
     b.element("button", [("class", "button primary"), ("type", "submit")], title)
     b.close("form")
+    if !joining {
+        b.open("p", [])
+        anchor(mut b, "${base(lang)}/forgot", "meta", t(lang, .ForgotPassword))
+        b.close("p")
+    }
     anchor(mut b, "${base(lang)}/${if joining { "signin" } else { "signup" }}", "meta", t(lang, if joining { .HaveAccount } else { .NoAccount }))
     b.to_str()
 }
@@ -239,11 +244,17 @@ pub fn sign_in_content(lang: lekhapoth.i18n.Lang, email: str, problem: str) -> s
 pub fn sign_up_content(lang: lekhapoth.i18n.Lang, email: str, problem: str) -> str { account_form(lang, true, email, problem) }
 
 /// Who is signed in, with the way out.
-pub fn account_content(lang: lekhapoth.i18n.Lang, name: str, email: str, problem: str) -> str {
+pub fn account_content(lang: lekhapoth.i18n.Lang, name: str, email: str, problem: str, verified: bool) -> str {
     let b = html.Buffer.new()
     b.element("h1", [], t(lang, .Account))
     b.element("p", [], name)
     b.element("p", [("class", "meta")], email)
+    if !verified {
+        b.element("p", [], t(lang, .NotConfirmed))
+        b.open("form", [("method", "post"), ("action", "${base(lang)}/verify")])
+        b.element("button", [("class", "button"), ("type", "submit")], t(lang, .SendAgain))
+        b.close("form")
+    }
     b.open("form", [("method", "post"), ("action", "${base(lang)}/signout")])
     b.element("button", [("class", "button"), ("type", "submit")], t(lang, .SignOut))
     b.close("form")
@@ -253,6 +264,41 @@ pub fn account_content(lang: lekhapoth.i18n.Lang, name: str, email: str, problem
     b.open("form", [("class", "account"), ("method", "post"), ("action", "${base(lang)}/delete-account")])
     labelled_input(mut b, t(lang, .Password), "password", "password", "", "current-password")
     b.element("button", [("class", "button"), ("type", "submit")], t(lang, .DeleteAccount))
+    b.close("form")
+    b.to_str()
+}
+
+/// Asks for the address a reset link should go to.
+pub fn forgot_content(lang: lekhapoth.i18n.Lang) -> str {
+    let b = html.Buffer.new()
+    b.element("h1", [], t(lang, .ForgotPassword))
+    b.open("form", [("class", "account"), ("method", "post"), ("action", "${base(lang)}/forgot")])
+    labelled_input(mut b, t(lang, .Email), "email", "email", "", "email")
+    b.element("button", [("class", "button primary"), ("type", "submit")], t(lang, .SendLink))
+    b.close("form")
+    b.to_str()
+}
+
+/// The new password, with the link's token carried along.
+pub fn reset_content(lang: lekhapoth.i18n.Lang, token: str, problem: str) -> str {
+    let b = html.Buffer.new()
+    b.element("h1", [], t(lang, .NewPassword))
+    if !problem.is_empty() { b.element("p", [("class", "problem"), ("role", "alert")], problem) }
+    b.open("form", [("class", "account"), ("method", "post"), ("action", "${base(lang)}/reset")])
+    b.void_element("input", [("type", "hidden"), ("name", "token"), ("value", token.clone())])
+    labelled_input(mut b, t(lang, .NewPassword), "password", "password", "", "new-password")
+    b.element("button", [("class", "button primary"), ("type", "submit")], t(lang, .NewPassword))
+    b.close("form")
+    b.to_str()
+}
+
+/// A button, so that a mail scanner following the link confirms nothing.
+pub fn verify_content(lang: lekhapoth.i18n.Lang, token: str) -> str {
+    let b = html.Buffer.new()
+    b.element("h1", [], t(lang, .ConfirmEmail))
+    b.open("form", [("class", "account"), ("method", "post"), ("action", "${base(lang)}/verify")])
+    b.void_element("input", [("type", "hidden"), ("name", "token"), ("value", token.clone())])
+    b.element("button", [("class", "button primary"), ("type", "submit")], t(lang, .ConfirmEmail))
     b.close("form")
     b.to_str()
 }

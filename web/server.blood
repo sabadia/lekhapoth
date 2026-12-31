@@ -148,11 +148,14 @@ priv fn page_response(mut db: bsqlite.Database, lang: lekhapoth.i18n.Lang, page:
         }
         .SignOut => not_found(lang, site)
         .DeleteAccount => not_found(lang, site)
+        .Forgot => shown(200, lang, site, "/forgot", lekhapoth.i18n.tr(lang, .ForgotPassword), forgot_content(lang))
+        .Reset => shown(200, lang, site, "/reset", lekhapoth.i18n.tr(lang, .NewPassword), reset_content(lang, query_param(query, "token"), ""))
+        .Verify => shown(200, lang, site, "/verify", lekhapoth.i18n.tr(lang, .ConfirmEmail), verify_content(lang, query_param(query, "token")))
         .Account => {
             let .Some(user) = lekhapoth.store.session_user(mut db, token_hash(session_token(cookie)), now_ms)? else {
                 return redirect("/${lekhapoth.i18n.Lang.code(lang)}/signin")
             }
-            shown(200, lang, site, "/account", lekhapoth.i18n.tr(lang, .Account), account_content(lang, user.display_name, user.email, ""))
+            shown(200, lang, site, "/account", lekhapoth.i18n.tr(lang, .Account), account_content(lang, user.display_name, user.email, "", lekhapoth.store.email_verified(mut db, user.id)?))
         }
         .Tags => {
             let tags = lekhapoth.store.listed_tags(mut db, now_ms)?
@@ -236,18 +239,20 @@ pub fn respond(mut app: App, host: str, path: str, query: str = "", client: str 
                         let now_ms = std.sys.Clock.wall().ns / 1_000_000
                         let response = page_response(mut app.registry.sites[site], lang, page, query, title, now_ms, cookie)?
                         if response.status == 200 || response.status == 404 || response.status == 410 {
-                            let personal = page is .SignIn || page is .SignUp || page is .Account
+                            let linked = page is .Reset || page is .Verify
+                            let personal = page is .SignIn || page is .SignUp || page is .Account || page is .Forgot || linked
                             let indexed = response.status == 200 && page != .Search && !personal
                             let number = page_number(query)
                             let here = "${page_path(page)}${if number > 1 && page is .Tag { .. } { "?page=$number" } else { "" }}"
                             let head = address_head(origin_of(host), lang, here, title, tenant.rating == .Adult, indexed)
                             response = with_head(move response, head)?
                         }
-                        if page is .SignIn || page is .SignUp || page is .Account {
+                        if page is .SignIn || page is .SignUp || page is .Account || page is .Forgot || page is .Reset || page is .Verify {
                             response = http.Response.with_header(move response, "cache-control", "private, no-store")
                         }
                         // The legal pages can be read before agreeing to them.
-                        let legal = page is .Text { .. }
+                        // An emailed link too: the gate would drop its token on the way back.
+                        let legal = page is .Text { .. } || page is .Reset || page is .Verify
                         if tenant.rating == .Adult && !legal && !age_confirmed(cookie) {
                             let here = "/${lekhapoth.i18n.Lang.code(lang)}${page_path(page)}"
                             response = covered(move response, age_gate(lang, here))?
@@ -297,6 +302,9 @@ priv fn page_path(page: Page) -> str {
         .SignOut => "/signout"
         .Account => "/account"
         .DeleteAccount => "/delete-account"
+        .Forgot => "/forgot"
+        .Reset => "/reset"
+        .Verify => "/verify"
         .Text { name } => "/$name"
     }
 }
@@ -342,6 +350,9 @@ priv fn route_of(page: Page) -> lekhapoth.observe.Route {
         .SignOut => .Auth
         .Account => .Auth
         .DeleteAccount => .Auth
+        .Forgot => .Auth
+        .Reset => .Auth
+        .Verify => .Auth
     }
 }
 

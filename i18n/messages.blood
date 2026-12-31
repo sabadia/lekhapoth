@@ -72,6 +72,19 @@ pub enum Msg {
     HaveAccount,
     DeleteAccount,
     DeleteWarning,
+    ForgotPassword,
+    SendLink,
+    LinkSent,
+    LinkExpired,
+    NewPassword,
+    ConfirmEmail,
+    EmailConfirmed,
+    NotConfirmed,
+    SendAgain,
+    VerifySubject,
+    VerifyMail,
+    ResetSubject,
+    ResetMail,
 }
 
 /// `(Bangla, English)`.
@@ -139,6 +152,19 @@ priv fn both(msg: Msg) -> (str, str) {
         .HaveAccount => ("আগে থেকেই অ্যাকাউন্ট আছে? সাইন ইন করুন", "Already have an account? Sign in")
         .DeleteAccount => ("অ্যাকাউন্ট মুছে ফেলুন", "Delete account")
         .DeleteWarning => ("আপনার লাইব্রেরি, ইতিহাস ও অনুসরণ সব মুছে যাবে। এটি আর ফেরানো যাবে না।", "Your library, history and follows are removed. This cannot be undone.")
+        .ForgotPassword => ("পাসওয়ার্ড ভুলে গেছেন?", "Forgot your password?")
+        .SendLink => ("লিংক পাঠান", "Send the link")
+        .LinkSent => ("ঠিকানাটির অ্যাকাউন্ট থাকলে একটি লিংক পাঠানো হয়েছে। ইনবক্স দেখুন।", "If that address has an account, a link is on its way. Check your inbox.")
+        .LinkExpired => ("লিংকটি আর কাজ করে না। নতুন লিংক চেয়ে নিন।", "This link no longer works. Ask for a new one.")
+        .NewPassword => ("নতুন পাসওয়ার্ড", "New password")
+        .ConfirmEmail => ("ইমেইল নিশ্চিত করুন", "Confirm your email")
+        .EmailConfirmed => ("আপনার ইমেইল নিশ্চিত হয়েছে।", "Your email is confirmed.")
+        .NotConfirmed => ("আপনার ইমেইল এখনও নিশ্চিত করা হয়নি।", "Your email is not confirmed yet.")
+        .SendAgain => ("লিংক আবার পাঠান", "Send the link again")
+        .VerifySubject => ("ইমেইল নিশ্চিত করুন", "confirm your email")
+        .VerifyMail => ("এই ঠিকানাটি নিশ্চিত করতে নিচের লিংকটি খুলুন। লিংকটি ২৪ ঘণ্টা কাজ করবে। আপনি অ্যাকাউন্ট না খুলে থাকলে এই বার্তা উপেক্ষা করুন।", "Open the link below to confirm this address. It works for 24 hours. If you did not create an account, ignore this message.")
+        .ResetSubject => ("পাসওয়ার্ড বদলান", "reset your password")
+        .ResetMail => ("নতুন পাসওয়ার্ড দিতে নিচের লিংকটি খুলুন। লিংকটি এক ঘণ্টা কাজ করবে এবং একবারই ব্যবহার করা যাবে। আপনি না চেয়ে থাকলে উপেক্ষা করুন, পাসওয়ার্ড বদলাবে না।", "Open the link below to choose a new password. It works once, for one hour. If you did not ask for this, ignore it and your password stays as it is.")
     }
 }
 
@@ -152,5 +178,5 @@ pub fn tr(lang: Lang, msg: Msg) -> str {
 
 /// Every message, for tests that walk them.
 pub fn all_messages() -> Vec<Msg> {
-    [.Home, .Series, .Tags, .Search, .SkipToContent, .ChangeLanguage, .Words, .Part, .CoverImage, .Published, .PreviousPart, .NextPart, .NoPreviousPart, .LastPart, .MoreLikeThis, .JustPublished, .AllSeries, .SeeAllSeries, .SeeAllTags, .NothingPublished, .PreviousPage, .NextPage, .AllParts, .StartReading, .Status, .Ongoing, .Completed, .Parts, .LastUpdated, .NoPartsInSeries, .NoPartsWithTag, .SearchPlaceholder, .Results, .NoResults, .NotFoundTitle, .NotFoundBody, .BackHome, .RemovedTitle, .RemovedBody, .Privacy, .Terms, .About, .AdultMark, .AgeTitle, .AgeBody, .AgeConfirm, .AgeDecline, .SignIn, .SignUp, .SignOut, .Account, .Email, .Password, .YourName, .BadSignIn, .SignUpRules, .SignUpFailed, .TooManyTries, .NoAccount, .HaveAccount, .DeleteAccount, .DeleteWarning]
+    [.Home, .Series, .Tags, .Search, .SkipToContent, .ChangeLanguage, .Words, .Part, .CoverImage, .Published, .PreviousPart, .NextPart, .NoPreviousPart, .LastPart, .MoreLikeThis, .JustPublished, .AllSeries, .SeeAllSeries, .SeeAllTags, .NothingPublished, .PreviousPage, .NextPage, .AllParts, .StartReading, .Status, .Ongoing, .Completed, .Parts, .LastUpdated, .NoPartsInSeries, .NoPartsWithTag, .SearchPlaceholder, .Results, .NoResults, .NotFoundTitle, .NotFoundBody, .BackHome, .RemovedTitle, .RemovedBody, .Privacy, .Terms, .About, .AdultMark, .AgeTitle, .AgeBody, .AgeConfirm, .AgeDecline, .SignIn, .SignUp, .SignOut, .Account, .Email, .Password, .YourName, .BadSignIn, .SignUpRules, .SignUpFailed, .TooManyTries, .NoAccount, .HaveAccount, .DeleteAccount, .DeleteWarning, .ForgotPassword, .SendLink, .LinkSent, .LinkExpired, .NewPassword, .ConfirmEmail, .EmailConfirmed, .NotConfirmed, .SendAgain, .VerifySubject, .VerifyMail, .ResetSubject, .ResetMail]
 }

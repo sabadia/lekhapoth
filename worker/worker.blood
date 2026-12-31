@@ -64,18 +64,27 @@ priv fn cleanup(mut control: bsqlite.Database, data_dir: str, now_ms: i64) -> Ou
     if missed { .Failed { code: "tenant_unavailable" } } else { .Done }
 }
 
-priv fn dispatch(mut control: bsqlite.Database, data_dir: str, job: lekhapoth.store.Job, now_ms: i64) -> Outcome needs { std.sys.Fs, std.sys.Random } fails { bsqlite.Error, std.Malformed, std.json.Bad } {
+priv fn send(payload: str, mail: Option<MailConfig>) -> Outcome needs { std.sys.Process } fails { std.json.Bad, std.sys.IoError } {
+    let wanted = std.json.decode<Mail>(payload)?
+    let .Some(config) = mail else { return .Failed { code: "mail_not_configured" } }
+    let .Some(text) = message(wanted, config.sender) else { return .Failed { code: "mail_refused" } }
+    let .Some(to) = lekhapoth.domain.normalize_email(wanted.to) else { return .Failed { code: "mail_refused" } }
+    if deliver(config, to, text)? { .Done } else { .Failed { code: "mail_failed" } }
+}
+
+priv fn dispatch(mut control: bsqlite.Database, data_dir: str, job: lekhapoth.store.Job, mail: Option<MailConfig>, now_ms: i64) -> Outcome needs { std.sys.Fs, std.sys.Random, std.sys.Process } fails { bsqlite.Error, std.Malformed, std.json.Bad, std.sys.IoError } {
     if job.kind == "erase_account" { return erase(mut control, data_dir, job)? }
     if job.kind == "cleanup" { return cleanup(mut control, data_dir, now_ms)? }
+    if job.kind == "send_email" { return send(job.payload, mail)? }
     .Failed { code: "unknown_kind" }
 }
 
 /// Runs the oldest due job. `false` when there is nothing to do.
-pub fn run_one(mut control: bsqlite.Database, data_dir: str, mut log: lekhapoth.observe.Log, now_ms: i64) -> bool needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } fails { bsqlite.Error, std.Malformed } {
+pub fn run_one(mut control: bsqlite.Database, data_dir: str, mut log: lekhapoth.observe.Log, mail: Option<MailConfig>, now_ms: i64) -> bool needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock, std.sys.Process } fails { bsqlite.Error, std.Malformed } {
     lekhapoth.store.ensure_job(mut control, "cleanup", now_ms, now_ms)?
     let .Some(job) = lekhapoth.store.claim_job(mut control, now_ms)? else { return false }
     let start = std.sys.Clock.now()
-    let ran: Option<Outcome> = try dispatch(mut control, data_dir, job, now_ms)
+    let ran: Option<Outcome> = try dispatch(mut control, data_dir, job, mail, now_ms)
     let outcome = ran ?? .Failed { code: "error" }
     let ok = outcome is .Done
     match outcome {
@@ -90,7 +99,7 @@ pub fn run_one(mut control: bsqlite.Database, data_dir: str, mut log: lekhapoth.
 }
 
 /// Runs jobs until the process is stopped.
-pub fn run(data_dir: str) needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } fails { bsqlite.Error, std.os.Errno, std.Malformed, std.sys.IoError } {
+pub fn run(data_dir: str) needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock, std.sys.Env, std.sys.Process } fails { bsqlite.Error, std.os.Errno, std.Malformed, std.sys.IoError } {
     std.sys.Fs.make_dir_all(data_dir)?
     let control = lekhapoth.store.open(lekhapoth.tenant.control_path(data_dir))?
     defer bsqlite.Database.close(move control)
@@ -102,9 +111,11 @@ pub fn run(data_dir: str) needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, std
     }
     lekhapoth.store.requeue_running(mut control)?
     let log = lekhapoth.observe.Log.worker("$data_dir/logs", std.sys.Clock.wall().ns / 1_000_000)
+    let mail = mail_config()
+    if mail.is_none() { std.sys.Stdio.eprintln("worker: mail is not set up, so no email will be sent") }
     std.sys.Stdio.eprintln("worker: running")
     loop (idle: u64 = 0) {
-        let worked = run_one(mut control, data_dir, mut log, std.sys.Clock.wall().ns / 1_000_000)?
+        let worked = run_one(mut control, data_dir, mut log, mail, std.sys.Clock.wall().ns / 1_000_000)?
         if !worked { std.time.sleep(std.time.seconds(2)) }
         continue(if worked { 0 } else { idle + 1 })
     }

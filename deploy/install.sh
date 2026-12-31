@@ -9,6 +9,7 @@ for tool in curl sqlite3 flock sha256sum; do
 done
 mkdir -p "$root/data" "$HOME/.config/systemd/user"
 chmod 700 "$root" "$root/data"
+command -v msmtp >/dev/null || echo "install: msmtp is missing, so no email will be sent (apt install msmtp)"
 install -m 700 "$here/update.sh" "$root/update.sh"
 install -m 644 "$here"/lekhapoth.service "$here"/lekhapoth-worker.service "$here"/lekhapoth-update.service "$here"/lekhapoth-update.timer "$HOME/.config/systemd/user/"
 systemctl --user daemon-reload

@@ -1,0 +1,54 @@
+namespace lekhapoth.store
+
+// The one-time links sent by email. Only the hash of a token is kept.
+
+/// Another link of the same kind is not made this soon after the last one, so
+/// a form cannot be used to flood an inbox.
+priv const AGAIN_AFTER_MS: i64 = 120_000
+
+/// Records a new link and retires older ones. `false` when one was just made.
+pub fn issue_email_token(mut db: bsqlite.Database, id: str, user_id: str, purpose: str, token_hash: str, now_ms: i64, expires_ms: i64) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
+    let recent: Vec<bsqlite.OwnedVal> = [text(user_id), text(purpose), .Int(now_ms - AGAIN_AFTER_MS)]
+    let rows = bsqlite.Database.query_params(mut db, "SELECT 1 FROM email_tokens WHERE user_id = ? AND purpose = ? AND consumed_at IS NULL AND created_at > ? LIMIT 1", recent.view_of())?
+    if rows.cell(0, 0).is_some() { return false }
+    let older: Vec<bsqlite.OwnedVal> = [.Int(now_ms), text(user_id), text(purpose)]
+    let _ = bsqlite.Database.exec_params(mut db, "UPDATE email_tokens SET consumed_at = ? WHERE user_id = ? AND purpose = ? AND consumed_at IS NULL", older.view_of())?
+    let params: Vec<bsqlite.OwnedVal> = [text(id), text(user_id), text(purpose), text(token_hash), .Int(expires_ms), .Int(now_ms)]
+    let _ = bsqlite.Database.exec_params(mut db, "INSERT INTO email_tokens (id, user_id, purpose, token_hash, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?)", params.view_of())?
+    true
+}
+
+/// Whose link this is, if it is unused, unexpired and the user is active.
+pub fn email_token_user(mut db: bsqlite.Database, token_hash: str, purpose: str, now_ms: i64) -> Option<str> needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let params: Vec<bsqlite.OwnedVal> = [text(token_hash), text(purpose), .Int(now_ms)]
+    let rows = bsqlite.Database.query_params(mut db, "SELECT t.user_id FROM email_tokens t JOIN users u ON u.id = t.user_id WHERE t.token_hash = ? AND t.purpose = ? AND t.consumed_at IS NULL AND t.expires_at > ? AND u.status = 'active'", params.view_of())?
+    if rows.cell(0, 0).is_none() { return .None }
+    .Some(column(rows, 0, 0)?)
+}
+
+/// Uses a link up and says whose it was.
+pub fn take_email_token(mut db: bsqlite.Database, token_hash: str, purpose: str, now_ms: i64) -> Option<str> needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let found = email_token_user(mut db, token_hash, purpose, now_ms)?
+    if found is .Some(_) {
+        let params: Vec<bsqlite.OwnedVal> = [.Int(now_ms), text(token_hash)]
+        let _ = bsqlite.Database.exec_params(mut db, "UPDATE email_tokens SET consumed_at = ? WHERE token_hash = ?", params.view_of())?
+    }
+    found
+}
+
+pub fn mark_email_verified(mut db: bsqlite.Database, user_id: str, now_ms: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let params: Vec<bsqlite.OwnedVal> = [.Int(now_ms), .Int(now_ms), text(user_id)]
+    let _ = bsqlite.Database.exec_params(mut db, "UPDATE users SET email_verified_at = ?, updated_at = ? WHERE id = ?", params.view_of())?
+}
+
+pub fn email_verified(mut db: bsqlite.Database, user_id: str) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
+    let params: Vec<bsqlite.OwnedVal> = [text(user_id)]
+    let rows = bsqlite.Database.query_params(mut db, "SELECT 1 FROM users WHERE id = ? AND email_verified_at IS NOT NULL", params.view_of())?
+    rows.cell(0, 0).is_some()
+}
+
+/// Signs a user out everywhere, after their password was reset.
+pub fn end_all_sessions(mut db: bsqlite.Database, user_id: str, now_ms: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let params: Vec<bsqlite.OwnedVal> = [.Int(now_ms), text(user_id)]
+    let _ = bsqlite.Database.exec_params(mut db, "UPDATE refresh_tokens SET revoked_at = ?, revoked_reason = 'password_change' WHERE user_id = ? AND revoked_at IS NULL", params.view_of())?
+}
