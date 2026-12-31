@@ -1,6 +1,6 @@
 # Phase 1 spike: can Blood run this site?
 
-**Verdict: go**, with the design changes below. One target was missed (password check time) and one check is open (log delivery with a real token).
+**Verdict: go**, with the design changes below. One target was missed (password check time).
 
 Measured on 2026-12-31 with Blood 0.0.28 and a throwaway server: two hostnames, two SQLite files, 300 synthetic Bangla chapters each, rendered from Markdown. The spike code is not part of this repository.
 
@@ -32,7 +32,7 @@ Test-machine figures use the portable build (`BLOOD_CPU=generic`) except the 58 
 | `VACUUM INTO` backup during nonstop writes | 15 of 15 finished and passed the integrity check |
 | Stock `sqlite3` reading a file written by `bsqlite` | ok |
 | Argon2id output against the old site's library | identical bytes for the same input |
-| Log export to Logfire over Blood's TLS | reached Logfire, which answered 401 to a fake token. **A real token has not been tried** |
+| Log export to Logfire over Blood's TLS | on Linux, reached Logfire, which answered 401 to a fake token; later, from macOS, one synthetic log with a real write token was accepted. A real token has not been tried from Linux |
 
 ## What changes in the design
 
