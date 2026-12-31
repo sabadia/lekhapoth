@@ -3,6 +3,9 @@ namespace lekhapoth.web
 /// Requests a minute each address may make of one tenant's API.
 pub const API_PER_MINUTE: u64 = 300
 
+/// A search reads every body, so it counts as this many calls.
+pub const SEARCH_WEIGHT: u64 = 10
+
 /// A query parameter, percent decoded; empty when absent or malformed.
 pub fn query_param(query: str, name: str) -> str {
     for pair in query.split("&") {
@@ -56,7 +59,7 @@ pub fn cursor_of(sort: str, after: lekhapoth.store.After) -> str {
 pub fn after_cursor(sort: str, cursor: str) -> Option<lekhapoth.store.After> {
     let bytes: Option<Vec<u8>> = try std.enc.hex_decode_vec(cursor)
     let .Some(raw) = bytes else { return .None }
-    let decoded: Option<str> = try std.text.from_utf8(raw.clone())
+    let decoded: Option<str> = try std.text.from_utf8(raw)
     let .Some(text) = decoded else { return .None }
     let parts = text.split("\n")
     if parts.len() != 3 || parts[0] != sort { return .None }
@@ -89,6 +92,28 @@ priv fn gone_or_missing(mut db: bsqlite.Database, slug: str, now_ms: i64) -> htt
         return api_error(410, "CONTENT_QUARANTINED", "This content has been removed and is no longer available.", now_ms)
     }
     api_error(404, "CHAPTER_NOT_FOUND", "The requested resource was not found.", now_ms)
+}
+
+priv fn hit_json(hit: lekhapoth.store.Hit) -> str {
+    "{\"slug\":${std.json.encode(hit.slug)},\"title\":${std.json.encode(hit.title)},\"series\":${std.json.encode(hit.series)},\"seriesSlug\":${std.json.encode(hit.series_slug)},\"synopsis\":${std.json.encode(hit.synopsis)},\"snippet\":${std.json.encode(hit.snippet)},\"tags\":${std.json.encode(hit.tags)},\"wordCount\":${hit.word_count},\"score\":${hit.score}}"
+}
+
+priv fn searched(mut db: bsqlite.Database, query: str, now_ms: i64) -> http.Response needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let asked = query_param(query, "q")
+    if asked.is_empty() || asked.len() > 600 { return api_error(422, "VALIDATION_ERROR", "q must be between 1 and 200 characters", now_ms) }
+    let .Some(size) = bounded(query, "size", 20, 50) else { return api_error(422, "VALIDATION_ERROR", "size must be between 1 and 50", now_ms) }
+    let offset_text = query_param(query, "offset")
+    let offset = if offset_text.is_empty() || offset_text == "0" { Option<u64>.Some(0) } else { bounded(query, "offset", 0, 1000) }
+    let .Some(from) = offset else { return api_error(422, "VALIDATION_ERROR", "offset must be at most 1000", now_ms) }
+    let found = lekhapoth.store.search(mut db, lekhapoth.store.Query {
+        terms: lekhapoth.store.search_terms(asked), collection: query_param(query, "collection"), tag: query_param(query, "tag"),
+        kind: query_param(query, "kind"), sort: query_param(query, "sort"), limit: size, offset: from,
+    }, now_ms)?
+    let hits: Vec<str> = []
+    for i in 0..found.hits.len() { hits.push(hit_json(found.hits[i])) }
+    let total = if hits.is_empty() && from > 0 { "null" } else { "${found.total}" }
+    let more = found.total > from.to_i64() + hits.len().to_i64()
+    json(200, "{\"data\":[${std.text.join(hits, ",")}],\"query\":${std.json.encode(asked)},\"backend\":\"sqlite\",\"has_more\":$more,\"total\":$total,\"facets\":{},\"meta\":{\"request_id\":null,\"cached\":false,\"response_time_ms\":null}}", "public, s-maxage=120, max-age=0")
 }
 
 /// One `GET /api/v1/...` call; `parts` is the path after `v1`, already decoded.
@@ -128,6 +153,7 @@ pub fn api_response(mut db: bsqlite.Database, parts: Vec<str>, query: str, now_m
             return api_error(404, "SERIES_NOT_FOUND", "The requested resource was not found.", now_ms)
         }
     }
+    if first == "search" && count == 1 { return searched(mut db, query, now_ms)? }
     if first == "tags" {
         if count == 1 { return array(lekhapoth.store.api_tags(mut db, query_param(query, "kind"), now_ms)?) }
         if count == 2 && second == "aliases" { return json(200, lekhapoth.store.api_tag_aliases(mut db)?, LIST_CACHE) }

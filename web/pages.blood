@@ -165,6 +165,34 @@ pub fn tag_content(lang: lekhapoth.i18n.Lang, tag: str, items: Vec<lekhapoth.sto
     b.to_str()
 }
 
+/// The search form and, once something was asked, what it found.
+pub fn search_content(lang: lekhapoth.i18n.Lang, query: str, found: lekhapoth.store.Found) -> str {
+    let b = html.Buffer.new()
+    b.element("h1", [], t(lang, .Search))
+    b.open("form", [("class", "search"), ("role", "search"), ("method", "get"), ("action", "${base(lang)}/search")])
+    b.void_element("input", [("type", "search"), ("name", "q"), ("value", query.clone()), ("maxlength", "200"), ("placeholder", t(lang, .SearchPlaceholder)), ("aria-label", t(lang, .SearchPlaceholder))])
+    b.element("button", [("class", "button primary"), ("type", "submit")], t(lang, .Search))
+    b.close("form")
+    if query.is_empty() { return b.to_str() }
+    if found.hits.is_empty() {
+        b.element("p", [("class", "meta")], t(lang, .NoResults))
+        return b.to_str()
+    }
+    b.element("p", [("class", "meta")], "${lekhapoth.i18n.number(lang, found.total)} ${t(lang, .Results)}")
+    b.open("ul", [("class", "cards")])
+    for i in 0..found.hits.len() {
+        b.open("li", [])
+        b.open("h3", [])
+        anchor(mut b, "${base(lang)}/read/${encoded(found.hits[i].slug)}", "", found.hits[i].title)
+        b.close("h3")
+        b.element("p", [("class", "meta")], "${found.hits[i].series} · ${lekhapoth.i18n.date(lang, found.hits[i].published_at)}")
+        b.element("p", [], found.hits[i].snippet)
+        b.close("li")
+    }
+    b.close("ul")
+    b.to_str()
+}
+
 pub fn text_content(title: str, markdown: str) -> str {
     let b = html.Buffer.new()
     b.element("h1", [], title)

@@ -41,8 +41,8 @@ pub fn App.new(move registry: lekhapoth.tenant.Registry, move log: lekhapoth.obs
 
 /// Seconds to wait before this caller may call again; 0 to go on. A full table
 /// of callers lets new ones through rather than locking everyone out.
-priv fn throttled(mut app: App, caller: str, now_ns: u64) -> u64 {
-    let checked: Option<ratelimit.Decision> = try ratelimit.KeyedLimiter.check(mut app.api_limit, caller.clone(), now_ns)
+priv fn throttled(mut app: App, caller: str, weight: u64, now_ns: u64) -> u64 {
+    let checked: Option<ratelimit.Decision> = try ratelimit.KeyedLimiter.check_n(mut app.api_limit, caller.clone(), now_ns, weight)
     let .Some(decision) = checked else {
         let _ = ratelimit.KeyedLimiter.retain_recent(mut app.api_limit, now_ns)
         return 0
@@ -129,6 +129,14 @@ priv fn page_response(mut db: bsqlite.Database, lang: lekhapoth.i18n.Lang, page:
             }
             not_found(lang, site)
         }
+        .Search => {
+            let asked = query_param(query, "q")
+            let words = if asked.len() > 600 { "" } else { asked.clone() }
+            let found = lekhapoth.store.search(mut db, lekhapoth.store.Query {
+                terms: lekhapoth.store.search_terms(words), collection: "", tag: "", kind: "", sort: "", limit: 30, offset: 0,
+            }, now_ms)?
+            shown(200, lang, site, "/search", lekhapoth.i18n.tr(lang, .Search), search_content(lang, words, found))
+        }
         .Tags => {
             let tags = lekhapoth.store.listed_tags(mut db, now_ms)?
             shown(200, lang, site, "/tags", lekhapoth.i18n.tr(lang, .Tags), tags_content(lang, tags))
@@ -178,7 +186,8 @@ pub fn respond(mut app: App, host: str, path: str, query: str = "", client: str 
                     .Api { parts } => {
                         let now = std.sys.Clock.wall().ns
                         let now_ms = now / 1_000_000
-                        let wait = throttled(mut app, "${tenant.id} $client", std.sys.Clock.now())
+                        let weight = if parts.len() > 0 && parts[0] == "search" { SEARCH_WEIGHT } else { 1 }
+                        let wait = throttled(mut app, "${tenant.id} $client", weight, std.sys.Clock.now())
                         let response = if wait > 0 {
                             http.Response.with_header(api_error(429, "RATE_LIMIT_EXCEEDED", "Too many requests.", now_ms), "retry-after", "$wait")
                         } else {
@@ -187,6 +196,9 @@ pub fn respond(mut app: App, host: str, path: str, query: str = "", client: str 
                         answer(labelled(move response, tenant.rating), tenant.id, .Api)
                     }
                     .Show { lang, page } => {
+                        if page == .Search && !query_param(query, "q").is_empty() && throttled(mut app, "${tenant.id} $client", SEARCH_WEIGHT, std.sys.Clock.now()) > 0 {
+                            return answer(plain(429, "too many searches, try again in a minute"), tenant.id, .Search)
+                        }
                         let title = lekhapoth.tenant.Registry.site_name(mut app.registry, tenant, site)?
                         let route = route_of(page)
                         let now_ms = std.sys.Clock.wall().ns / 1_000_000
@@ -223,6 +235,7 @@ priv fn route_of(page: Page) -> lekhapoth.observe.Route {
         .Tags => .Tags
         .Tag { .. } => .Tag
         .Text { .. } => .Text
+        .Search => .Search
     }
 }
 

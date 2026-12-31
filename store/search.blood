@@ -1,0 +1,119 @@
+namespace lekhapoth.store
+
+// Search is a substring scan over the tenant's published items. Bangla has no
+// case and no stemmer here, so a word is found wherever it appears.
+
+pub const MAX_TERMS: u64 = 8
+
+/// The words of a query, normalised the way Bangla text is compared, ASCII
+/// lower-cased, without repeats.
+pub fn search_terms(query: str) -> Vec<str> {
+    let text = std.text.ascii_lower_str(lekhapoth.domain.normalize(query))
+    let out: Vec<str> = []
+    for word in text.split(" ") {
+        let term = word.trim().clone()
+        if term.is_empty() || out.contains(term) { continue }
+        out.push(term)
+        if out.len() == MAX_TERMS { break }
+    }
+    out
+}
+
+@derive(Eq, Show)
+pub struct Query {
+    pub terms: Vec<str>,
+    pub collection: str,
+    pub tag: str,
+    pub kind: str,
+    /// `newest`, `oldest`, `popular`, `liked`, or empty for relevance.
+    pub sort: str,
+    pub limit: u64,
+    pub offset: u64,
+}
+
+@derive(Eq, Show)
+pub struct Hit {
+    pub id: str,
+    pub slug: str,
+    pub title: str,
+    pub series: str,
+    pub series_slug: str,
+    pub synopsis: str,
+    pub snippet: str,
+    pub tags: Vec<str>,
+    pub word_count: i64,
+    pub published_at: i64,
+    pub score: i64,
+}
+
+@derive(Eq, Show)
+pub struct Found {
+    pub hits: Vec<Hit>,
+    /// Every match, not only this page; 0 when the page is past the end.
+    pub total: i64,
+}
+
+/// About 160 characters of `body` around the first term found in it.
+pub fn excerpt(body: str, terms: Vec<str>) -> str {
+    let plain = lekhapoth.domain.strip_content_metadata(body).replace("\n", " ").replace("*", "").replace("#", "")
+    let lower = std.text.ascii_lower_str(plain)
+    let at: u64 = 0
+    for i in 0..terms.len() {
+        let found: Option<u64> = try lower.find(terms[i])
+        if found is .Some(p) {
+            at = p
+            break
+        }
+    }
+    // Lengths are in bytes; a Bangla character takes three.
+    let start = plain.floor_char_boundary(if at > 150 { at - 150 } else { 0 })
+    let end = plain.floor_char_boundary(std.num.min(start + 480, plain.len()))
+    let cut = plain[start..end].clone()
+    let prefix = if start > 0 { "…" } else { "" }
+    let suffix = if end < plain.len() { "…" } else { "" }
+    "$prefix${cut.trim()}$suffix"
+}
+
+pub fn search(mut db: bsqlite.Database, query: Query, now_ms: i64) -> Found needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    if query.terms.is_empty() { return Found { hits: [], total: 0 } }
+    let params: Vec<bsqlite.OwnedVal> = [.Int(now_ms), text(query.collection), text(query.tag), text(query.kind)]
+    let where = "$READABLE AND i.visibility = 'public' AND c.visibility = 'public' AND (?2 = '' OR c.slug = ?2) AND (?3 = '' OR i.id IN (SELECT item_id FROM item_tags WHERE tag = ?3)) AND (?4 = '' OR i.kind = ?4)"
+    let score = "0"
+    for i in 0..query.terms.len() {
+        params.push(text(query.terms[i]))
+        let p = "?${i + 5}"
+        let in_title = "instr(lower(i.title), $p) > 0"
+        let in_tags = "i.id IN (SELECT item_id FROM item_tags WHERE instr(lower(tag), $p) > 0)"
+        let in_synopsis = "instr(lower(i.synopsis), $p) > 0"
+        let in_body = "instr(lower(coalesce(i.body, '')), $p) > 0"
+        where.push(" AND ($in_title OR $in_tags OR $in_synopsis OR $in_body)")
+        score.push(" + CASE WHEN $in_title THEN 8 ELSE 0 END + CASE WHEN $in_tags THEN 4 ELSE 0 END + CASE WHEN $in_synopsis THEN 2 ELSE 0 END + CASE WHEN $in_body THEN 1 ELSE 0 END")
+    }
+    let order = if query.sort == "newest" {
+        "i.published_at DESC"
+    } else if query.sort == "oldest" {
+        "i.published_at ASC"
+    } else if query.sort == "popular" {
+        "coalesce(s.view_count, 0) DESC, i.published_at DESC"
+    } else if query.sort == "liked" {
+        "coalesce(s.like_count, 0) DESC, i.published_at DESC"
+    } else {
+        "score DESC, i.published_at DESC"
+    }
+    let limit = std.num.min(std.num.max(query.limit, 1), 50)
+    let offset = std.num.min(query.offset, 1000)
+    let sql = "SELECT i.id, i.slug, i.title, c.name, c.slug, i.synopsis, i.body, i.word_count, i.published_at, $score AS score, count(*) OVER () FROM content_items i JOIN collections c ON c.id = i.collection_id LEFT JOIN item_stats s ON s.item_id = i.id WHERE $where ORDER BY $order, i.id LIMIT $limit OFFSET $offset"
+    let rows = bsqlite.Database.query_params(mut db, sql, params.view_of())?
+    let hits: Vec<Hit> = []
+    let total: i64 = 0
+    for row in 0..rows.len() {
+        let id = column(rows, row, 0)?
+        total = number(rows, row, 10)
+        hits.push(Hit {
+            id: id.clone(), slug: column(rows, row, 1)?, title: column(rows, row, 2)?, series: column(rows, row, 3)?,
+            series_slug: column(rows, row, 4)?, synopsis: column(rows, row, 5)?, snippet: excerpt(column(rows, row, 6)?, query.terms),
+            tags: item_tags(mut db, id)?, word_count: number(rows, row, 7), published_at: number(rows, row, 8), score: number(rows, row, 9),
+        })
+    }
+    Found { hits, total }
+}
