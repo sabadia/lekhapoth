@@ -28,6 +28,13 @@ pub fn admin_home_content(lang: lekhapoth.i18n.Lang, actor: lekhapoth.domain.Act
         anchor(mut b, "${base(lang)}/admin/roles", "", t(lang, .Roles))
         b.close("li")
     }
+    if lekhapoth.domain.can(actor, "settings.manage") {
+        for section in settings_sections() {
+            b.open("li", [])
+            anchor(mut b, "${base(lang)}/admin/$section", "", t(lang, section_title(section)))
+            b.close("li")
+        }
+    }
     b.close("ul")
     b.to_str()
 }
@@ -63,13 +70,11 @@ pub fn admin_users_content(lang: lekhapoth.i18n.Lang, actor: lekhapoth.domain.Ac
             b.open("form", [("class", "inline"), ("method", "post"), ("action", "${base(lang)}/admin/users")])
             hidden_field(mut b, "action", "grant")
             hidden_field(mut b, "user", user.id)
-            b.open("select", [("name", "role"), ("aria-label", t(lang, .Roles))])
+            let offered: Vec<(str, str)> = []
             for role in roles {
-                if lekhapoth.domain.may_manage_role(actor, role.rank, role.permissions) {
-                    b.element("option", [("value", role.id.clone())], role.name)
-                }
+                if lekhapoth.domain.may_manage_role(actor, role.rank, role.permissions) { offered.push((role.id.clone(), role.name.clone())) }
             }
-            b.close("select")
+            drop_down(mut b, "role", t(lang, .Roles), "", offered)
             b.element("button", [("class", "button"), ("type", "submit")], t(lang, .AddRole))
             b.close("form")
             user_action(mut b, lang, if user.active { "suspend" } else { "activate" }, user.id, "", t(lang, if user.active { .Suspend } else { .Activate }))

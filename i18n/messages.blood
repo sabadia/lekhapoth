@@ -124,6 +124,34 @@ pub enum Msg {
     Follow,
     Unfollow,
     Following,
+    Features,
+    Branding,
+    Navigation,
+    HomePage,
+    Pages,
+    Registration,
+    Reactions,
+    Reports,
+    OfflineReading,
+    SiteName,
+    Colour,
+    DarkColour,
+    Font,
+    FontBundled,
+    FontSystem,
+    ShareImage,
+    SiteDescription,
+    Languages,
+    BothLanguages,
+    DefaultLanguage,
+    AsRegistered,
+    MenuHelp,
+    IntroText,
+    SectionOrder,
+    LatestSection,
+    PageHelp,
+    NotSaved,
+    LogoLater,
 }
 
 /// `(Bangla, English)`.
@@ -243,6 +271,34 @@ priv fn both(msg: Msg) -> (str, str) {
         .Follow => ("অনুসরণ করুন", "Follow")
         .Unfollow => ("অনুসরণ বন্ধ করুন", "Unfollow")
         .Following => ("অনুসরণ", "Following")
+        .Features => ("সুবিধাসমূহ", "Features")
+        .Branding => ("ব্র্যান্ডিং", "Branding")
+        .Navigation => ("মেনু", "Menu")
+        .HomePage => ("হোম পেজ", "Home page")
+        .Pages => ("পাতাসমূহ", "Pages")
+        .Registration => ("নতুন নিবন্ধন", "Registration")
+        .Reactions => ("প্রতিক্রিয়া ও রেটিং", "Reactions and ratings")
+        .Reports => ("অভিযোগ", "Reports")
+        .OfflineReading => ("অফলাইনে পড়া", "Offline reading")
+        .SiteName => ("সাইটের নাম", "Site name")
+        .Colour => ("মূল রং (#rrggbb, খালি রাখলে আগের মতো)", "Main colour (#rrggbb, empty for the default)")
+        .DarkColour => ("ডার্ক মোডের রং (#rrggbb)", "Colour in dark mode (#rrggbb)")
+        .Font => ("ফন্ট", "Font")
+        .FontBundled => ("সাইটের ফন্ট", "The site font")
+        .FontSystem => ("ডিভাইসের ফন্ট", "The device font")
+        .ShareImage => ("শেয়ার করার ছবির ঠিকানা (https://)", "Share image address (https://)")
+        .SiteDescription => ("সার্চ ইঞ্জিনের জন্য বিবরণ", "Description for search engines")
+        .Languages => ("ভাষা", "Languages")
+        .BothLanguages => ("বাংলা ও ইংরেজি", "Bangla and English")
+        .DefaultLanguage => ("প্রধান ভাষা", "Default language")
+        .AsRegistered => ("যেমন আছে", "As registered")
+        .MenuHelp => ("প্রতি লাইনে একটি: বাংলা নাম | ইংরেজি নাম | ঠিকানা (যেমন /series বা https://...)। খালি রাখলে সাধারণ মেনু।", "One per line: Bangla label | English label | address (such as /series or https://...). Leave empty for the usual menu.")
+        .IntroText => ("পরিচিতি (Markdown)", "Introduction (Markdown)")
+        .SectionOrder => ("ক্রম (০ মানে দেখানো হবে না)", "Position (0 hides it)")
+        .LatestSection => ("নতুন প্রকাশ", "Latest")
+        .PageHelp => ("Markdown লিখুন। খালি রাখলে পাতাটি থাকবে না।", "Write Markdown. An empty page does not exist.")
+        .NotSaved => ("সংরক্ষণ হয়নি: মানগুলো দেখে নিন।", "Not saved: check the values.")
+        .LogoLater => ("লোগো ও ফেভিকন আপলোড পরে আসবে।", "Logo and favicon upload is not available yet.")
     }
 }
 
@@ -256,5 +312,5 @@ pub fn tr(lang: Lang, msg: Msg) -> str {
 
 /// Every message, for tests that walk them.
 pub fn all_messages() -> Vec<Msg> {
-    [.Home, .Series, .Tags, .Search, .SkipToContent, .ChangeLanguage, .Words, .Part, .CoverImage, .Published, .PreviousPart, .NextPart, .NoPreviousPart, .LastPart, .MoreLikeThis, .JustPublished, .AllSeries, .SeeAllSeries, .SeeAllTags, .NothingPublished, .PreviousPage, .NextPage, .AllParts, .StartReading, .Status, .Ongoing, .Completed, .Parts, .LastUpdated, .NoPartsInSeries, .NoPartsWithTag, .SearchPlaceholder, .Results, .NoResults, .NotFoundTitle, .NotFoundBody, .BackHome, .RemovedTitle, .RemovedBody, .Privacy, .Terms, .About, .AdultMark, .AgeTitle, .AgeBody, .AgeConfirm, .AgeDecline, .SignIn, .SignUp, .SignOut, .Account, .Email, .Password, .YourName, .BadSignIn, .SignUpRules, .SignUpFailed, .TooManyTries, .NoAccount, .HaveAccount, .DeleteAccount, .DeleteWarning, .ForgotPassword, .SendLink, .LinkSent, .LinkExpired, .NewPassword, .ConfirmEmail, .EmailConfirmed, .NotConfirmed, .SendAgain, .VerifySubject, .VerifyMail, .ResetSubject, .ResetMail, .SaveOffline, .RemoveOffline, .Admin, .Users, .Roles, .Suspended, .Suspend, .Activate, .Remove, .AddRole, .NewRole, .RoleName, .RoleRank, .Save, .NotAllowed, .Library, .Favorites, .WatchLater, .History, .NewList, .ListName, .DeleteList, .ClearHistory, .MoveUp, .NothingSaved, .Like, .Dislike, .Rating, .Report, .ReportDetails, .ReasonIllegal, .ReasonNonConsensual, .ReasonMinor, .ReasonCopyright, .ReasonSpam, .ReasonOther, .Follow, .Unfollow, .Following]
+    [.Home, .Series, .Tags, .Search, .SkipToContent, .ChangeLanguage, .Words, .Part, .CoverImage, .Published, .PreviousPart, .NextPart, .NoPreviousPart, .LastPart, .MoreLikeThis, .JustPublished, .AllSeries, .SeeAllSeries, .SeeAllTags, .NothingPublished, .PreviousPage, .NextPage, .AllParts, .StartReading, .Status, .Ongoing, .Completed, .Parts, .LastUpdated, .NoPartsInSeries, .NoPartsWithTag, .SearchPlaceholder, .Results, .NoResults, .NotFoundTitle, .NotFoundBody, .BackHome, .RemovedTitle, .RemovedBody, .Privacy, .Terms, .About, .AdultMark, .AgeTitle, .AgeBody, .AgeConfirm, .AgeDecline, .SignIn, .SignUp, .SignOut, .Account, .Email, .Password, .YourName, .BadSignIn, .SignUpRules, .SignUpFailed, .TooManyTries, .NoAccount, .HaveAccount, .DeleteAccount, .DeleteWarning, .ForgotPassword, .SendLink, .LinkSent, .LinkExpired, .NewPassword, .ConfirmEmail, .EmailConfirmed, .NotConfirmed, .SendAgain, .VerifySubject, .VerifyMail, .ResetSubject, .ResetMail, .SaveOffline, .RemoveOffline, .Admin, .Users, .Roles, .Suspended, .Suspend, .Activate, .Remove, .AddRole, .NewRole, .RoleName, .RoleRank, .Save, .NotAllowed, .Library, .Favorites, .WatchLater, .History, .NewList, .ListName, .DeleteList, .ClearHistory, .MoveUp, .NothingSaved, .Like, .Dislike, .Rating, .Report, .ReportDetails, .ReasonIllegal, .ReasonNonConsensual, .ReasonMinor, .ReasonCopyright, .ReasonSpam, .ReasonOther, .Follow, .Unfollow, .Following, .Features, .Branding, .Navigation, .HomePage, .Pages, .Registration, .Reactions, .Reports, .OfflineReading, .SiteName, .Colour, .DarkColour, .Font, .FontBundled, .FontSystem, .ShareImage, .SiteDescription, .Languages, .BothLanguages, .DefaultLanguage, .AsRegistered, .MenuHelp, .IntroText, .SectionOrder, .LatestSection, .PageHelp, .NotSaved, .LogoLater]
 }
