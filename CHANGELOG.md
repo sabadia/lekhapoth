@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.6.0](https://github.com/sabadia/lekhapoth/compare/v0.5.0...v0.6.0) (2026-12-31)
+
+
+### Features
+
+* add daily backups with restore, and offline reading ([#97](https://github.com/sabadia/lekhapoth/issues/97)) ([db1cc64](https://github.com/sabadia/lekhapoth/commit/db1cc64c92160cd7dabbfa60839fc2a95bcc8623bff929d27dcf239d7995fdc3)), refs [#48](https://github.com/sabadia/lekhapoth/issues/48)
+* add email verification and password reset ([#99](https://github.com/sabadia/lekhapoth/issues/99)) ([57bb1f3](https://github.com/sabadia/lekhapoth/commit/57bb1f336252001467db0e7917330309da3537d806641aa029f38258b246839e)), refs [#30](https://github.com/sabadia/lekhapoth/issues/30)
+* add registration, sign-in and sessions per tenant ([#91](https://github.com/sabadia/lekhapoth/issues/91)) ([21cc686](https://github.com/sabadia/lekhapoth/commit/21cc6867d9b9ec18489bb1ffa5e13f6717e4fb077f6963cacf26ca02dad78de7)), refs [#29](https://github.com/sabadia/lekhapoth/issues/29)
+* add the job worker and account deletion ([#95](https://github.com/sabadia/lekhapoth/issues/95)) ([c2e7255](https://github.com/sabadia/lekhapoth/commit/c2e7255785a3e9a7bfa32d0992af307ef2a7f97e32dd473c4ae85facac94a4ea)), refs [#47](https://github.com/sabadia/lekhapoth/issues/47)
+* add the reader library, reading history and old-site import ([#94](https://github.com/sabadia/lekhapoth/issues/94)) ([e1af536](https://github.com/sabadia/lekhapoth/commit/e1af536f95fe33e697425bc69a78d3866a053ba43816245a9509666523f66f80)), refs [#31](https://github.com/sabadia/lekhapoth/issues/31)
+* add the tenant admin with users, roles and permissions ([#96](https://github.com/sabadia/lekhapoth/issues/96)) ([53a1384](https://github.com/sabadia/lekhapoth/commit/53a1384e67084e613b6d0b0516563f28ed4c28e26e336253694c5ef07be75f30)), refs [#36](https://github.com/sabadia/lekhapoth/issues/36)
+* write a tenant's legal pages from the command line ([#103](https://github.com/sabadia/lekhapoth/issues/103)) ([560cd41](https://github.com/sabadia/lekhapoth/commit/560cd416a2d2aca7bb746b4f71f789e90218c6e85766b24c121f5bbefdc82220)), refs [#102](https://github.com/sabadia/lekhapoth/issues/102)
+
+
+### Bug Fixes
+
+* lay pages out as a centred column again ([#101](https://github.com/sabadia/lekhapoth/issues/101)) ([21628d2](https://github.com/sabadia/lekhapoth/commit/21628d252264afae3f7c41393837f341cc082cb85c6be50d45e98b7da4f58749)), refs [#100](https://github.com/sabadia/lekhapoth/issues/100)
+* stop the rate limit test depending on machine speed ([#98](https://github.com/sabadia/lekhapoth/issues/98)) ([dd84f84](https://github.com/sabadia/lekhapoth/commit/dd84f8429b516faff605f5627a3399419db476d7f1b3e0cae2ce17d81f6de791)), refs [#92](https://github.com/sabadia/lekhapoth/issues/92)
+
 ## [0.5.0](https://github.com/sabadia/lekhapoth/compare/v0.4.0...v0.5.0) (2026-12-31)
 
 
