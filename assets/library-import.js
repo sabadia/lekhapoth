@@ -11,8 +11,15 @@
   };
   var favorites = read("favorites") || [];
   var progress = read("progress") || {};
-  var history = Object.keys(progress).map(function (slug) {
-    return slug + ":" + Math.min(1, Math.max(0, Number(progress[slug].scrollRatio) || 0));
+  var ratios = {};
+  (read("history") || []).forEach(function (entry) {
+    ratios[entry.slug] = 0;
+  });
+  Object.keys(progress).forEach(function (slug) {
+    ratios[slug] = Math.min(1, Math.max(0, Number(progress[slug].scrollRatio) || 0));
+  });
+  var history = Object.keys(ratios).map(function (slug) {
+    return slug + ":" + ratios[slug];
   });
   if (!Array.isArray(favorites) || favorites.length + history.length === 0) return;
   fetch(script.getAttribute("data-action"), {
@@ -24,6 +31,7 @@
     if (response.type !== "opaqueredirect") return;
     localStorage.removeItem("lekha-poth:favorites");
     localStorage.removeItem("lekha-poth:progress");
+    localStorage.removeItem("lekha-poth:history");
     location.reload();
   });
 })();
