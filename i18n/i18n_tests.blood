@@ -1,0 +1,27 @@
+namespace lekhapoth.i18n
+
+test "no message is empty in either language" {
+    for msg in all_messages() {
+        assert !tr(.Bn, msg).is_empty() && !tr(.En, msg).is_empty()
+    }
+}
+
+test "numbers take the language's digits" {
+    assert number(.Bn, 1234567890) == "১২৩৪৫৬৭৮৯০"
+    assert number(.En, 42) == "42"
+}
+
+test "dates are the day in Dhaka" {
+    assert date(.En, 0) == "1 January 1970"
+    // 2026-03-04 19:00 UTC is already the 5th in Dhaka.
+    assert date(.En, 1772650800000) == "5 March 2026"
+    assert date(.Bn, 1772650800000) == "৫ মার্চ ২০২৬"
+    assert date(.En, -1) == "1 January 1970"
+    assert date(.En, -21600001) == "31 December 1969"
+    assert date(.En, 9223372036854775807) == ""
+}
+
+test "only the two languages parse" {
+    assert parse_lang("bn") == .Some(.Bn) && parse_lang("en") == .Some(.En)
+    assert parse_lang("BN") == .None && parse_lang("") == .None
+}
