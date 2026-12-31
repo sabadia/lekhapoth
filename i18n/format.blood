@@ -1,0 +1,82 @@
+namespace lekhapoth.i18n
+
+pub fn Lang.code(lang: Lang) -> str {
+    match lang {
+        .Bn => "bn"
+        .En => "en"
+    }
+}
+
+pub fn parse_lang(code: str) -> Option<Lang> {
+    if code == "bn" { return .Some(.Bn) }
+    if code == "en" { return .Some(.En) }
+    .None
+}
+
+pub fn Lang.other(lang: Lang) -> Lang {
+    match lang {
+        .Bn => .En
+        .En => .Bn
+    }
+}
+
+/// A language's name in that language, as a language switcher shows it.
+pub fn Lang.name(lang: Lang) -> str {
+    match lang {
+        .Bn => "বাংলা"
+        .En => "English"
+    }
+}
+
+/// `text` with ASCII digits in the language's own numerals.
+pub fn localize_digits(lang: Lang, text: str) -> str {
+    if lang == .En { return text.clone() }
+    let out = ""
+    for c in text.chars() {
+        let code: u32 = c
+        // U+09E6 is Bangla zero.
+        // ASCII digits start at 0x30, Bangla ones at 0x09E6.
+        std.text.push_scalar(mut out, if code >= 0x30 && code <= 0x39 { code + (0x09E6 - 0x30) } else { code })
+    }
+    out
+}
+
+pub fn number(lang: Lang, n: i64) -> str { localize_digits(lang, "$n") }
+
+priv fn month_name(lang: Lang, month: u8) -> str {
+    let (bn, en) = match month {
+        1 => ("জানুয়ারি", "January")
+        2 => ("ফেব্রুয়ারি", "February")
+        3 => ("মার্চ", "March")
+        4 => ("এপ্রিল", "April")
+        5 => ("মে", "May")
+        6 => ("জুন", "June")
+        7 => ("জুলাই", "July")
+        8 => ("আগস্ট", "August")
+        9 => ("সেপ্টেম্বর", "September")
+        10 => ("অক্টোবর", "October")
+        11 => ("নভেম্বর", "November")
+        _ => ("ডিসেম্বর", "December")
+    }
+    match lang {
+        .Bn => bn
+        .En => en
+    }
+}
+
+priv const DAY_MS: i64 = 86_400_000
+
+/// Bangladesh time, which has no daylight saving: the day a reader there sees.
+priv const DHAKA_MS: i64 = 21_600_000
+
+/// A day such as `৫ জানুয়ারি ২০২৬`. Times outside years 0 to 9999 give an
+/// empty string rather than trapping.
+pub fn date(lang: Lang, unix_ms: i64) -> str {
+    if unix_ms < -62_000_000_000_000 || unix_ms > 253_000_000_000_000 { return "" }
+    let shifted = unix_ms + DHAKA_MS
+    let days = shifted / DAY_MS - (if shifted % DAY_MS < 0 { 1 } else { 0 })
+    let d = std.time.civil_from_days(days)
+    let month: u8 = d.month
+    let day: u8 = d.day
+    localize_digits(lang, "$day ${month_name(lang, month)} ${d.year}")
+}

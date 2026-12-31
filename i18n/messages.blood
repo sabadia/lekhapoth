@@ -1,0 +1,126 @@
+namespace lekhapoth.i18n
+
+/// The interface languages. Every message carries both, so a missing translation
+/// does not compile.
+@derive(Copy, Eq, Show)
+pub enum Lang {
+    Bn,
+    En,
+}
+
+@derive(Copy, Eq, Show)
+pub enum Msg {
+    Home,
+    Series,
+    Tags,
+    Search,
+    SkipToContent,
+    ChangeLanguage,
+    Words,
+    Part,
+    CoverImage,
+    Published,
+    PreviousPart,
+    NextPart,
+    NoPreviousPart,
+    LastPart,
+    MoreLikeThis,
+    JustPublished,
+    AllSeries,
+    SeeAllSeries,
+    SeeAllTags,
+    NothingPublished,
+    PreviousPage,
+    NextPage,
+    AllParts,
+    StartReading,
+    Status,
+    Ongoing,
+    Completed,
+    Parts,
+    LastUpdated,
+    NoPartsInSeries,
+    NoPartsWithTag,
+    SearchPlaceholder,
+    Results,
+    NoResults,
+    NotFoundTitle,
+    NotFoundBody,
+    BackHome,
+    RemovedTitle,
+    RemovedBody,
+    Privacy,
+    Terms,
+    About,
+    AdultMark,
+    AgeTitle,
+    AgeBody,
+    AgeConfirm,
+    AgeDecline,
+}
+
+/// `(Bangla, English)`.
+priv fn both(msg: Msg) -> (str, str) {
+    match msg {
+        .Home => ("হোম", "Home")
+        .Series => ("সিরিজ", "Series")
+        .Tags => ("ট্যাগ", "Tags")
+        .Search => ("খুঁজুন", "Search")
+        .SkipToContent => ("মূল বিষয়বস্তুতে যান", "Skip to content")
+        .ChangeLanguage => ("ভাষা পরিবর্তন করুন", "Change language")
+        .Words => ("শব্দ", "words")
+        .Part => ("পর্ব", "Ch.")
+        .CoverImage => ("কভার চিত্র", "cover image")
+        .Published => ("প্রকাশ", "Published")
+        .PreviousPart => ("আগের পর্ব", "Previous chapter")
+        .NextPart => ("পরের পর্ব", "Next chapter")
+        .NoPreviousPart => ("আগে কিছু নেই", "No previous chapter")
+        .LastPart => ("এটাই শেষ পর্ব", "This is the last chapter")
+        .MoreLikeThis => ("আরও দেখতে পারেন", "You may also like")
+        .JustPublished => ("এইমাত্র প্রকাশিত", "Just published")
+        .AllSeries => ("সব সিরিজ", "All series")
+        .SeeAllSeries => ("সব সিরিজ দেখুন", "See all series")
+        .SeeAllTags => ("সব ট্যাগ দেখুন", "See all tags")
+        .NothingPublished => ("এখন কোনো পর্ব পাওয়া যায়নি।", "No chapters available right now.")
+        .PreviousPage => ("আগে", "Previous")
+        .NextPage => ("পরে", "Next")
+        .AllParts => ("সব পর্ব", "All chapters")
+        .StartReading => ("শুরু থেকে পড়ুন", "Start from beginning")
+        .Status => ("অবস্থা", "Status")
+        .Ongoing => ("চলছে", "Ongoing")
+        .Completed => ("সম্পূর্ণ", "Complete")
+        .Parts => ("পর্ব", "Parts")
+        .LastUpdated => ("সর্বশেষ হালনাগাদ", "Last updated")
+        .NoPartsInSeries => ("এই সিরিজে এখনো কোনো পর্ব যোগ করা হয়নি।", "No chapters in this series yet.")
+        .NoPartsWithTag => ("এই ট্যাগে এখনো কোনো পর্ব নেই।", "No chapters with this tag yet.")
+        .SearchPlaceholder => ("শিরোনাম, সিরিজ বা ট্যাগ খুঁজুন...", "Search title, series, or tags…")
+        .Results => ("ফলাফল", "Results")
+        .NoResults => ("কোনো ফলাফল পাওয়া যায়নি।", "No results found.")
+        .NotFoundTitle => ("পৃষ্ঠা পাওয়া যায়নি", "Page not found")
+        .NotFoundBody => ("এই পৃষ্ঠাটি পাওয়া যায়নি।", "This page could not be found.")
+        .BackHome => ("হোমে ফিরে যান", "Back home")
+        .RemovedTitle => ("এই পর্বটি সরিয়ে ফেলা হয়েছে", "This chapter has been removed")
+        .RemovedBody => ("এই পর্বটি প্রকাশনা থেকে সরিয়ে নেওয়া হয়েছে।", "This chapter was removed from publication.")
+        .Privacy => ("গোপনীয়তা", "Privacy")
+        .Terms => ("শর্তাবলী", "Terms")
+        .About => ("আমাদের কথা", "About")
+        .AdultMark => ("১৮+", "18+")
+        .AgeTitle => ("প্রাপ্তবয়স্কদের জন্য কনটেন্ট", "Adult content")
+        .AgeBody => ("এই সাইটে প্রাপ্তবয়স্কদের জন্য লেখা রয়েছে। প্রবেশ করতে হলে আপনার বয়স অবশ্যই ১৮ বছর বা তার বেশি হতে হবে। প্রবেশ করে আপনি ব্যবহারের শর্তাবলী ও গোপনীয়তা নীতি মেনে নিচ্ছেন।", "This site publishes writing for adults. You must be 18 or older to enter. By entering you accept the Terms of Service and Privacy Policy.")
+        .AgeConfirm => ("হ্যাঁ, আমার বয়স ১৮ বা তার বেশি", "Yes, I am 18 or older")
+        .AgeDecline => ("না, এখান থেকে চলে যাই", "No, take me away")
+    }
+}
+
+pub fn tr(lang: Lang, msg: Msg) -> str {
+    let (bn, en) = both(msg)
+    match lang {
+        .Bn => bn
+        .En => en
+    }
+}
+
+/// Every message, for tests that walk them.
+pub fn all_messages() -> Vec<Msg> {
+    [.Home, .Series, .Tags, .Search, .SkipToContent, .ChangeLanguage, .Words, .Part, .CoverImage, .Published, .PreviousPart, .NextPart, .NoPreviousPart, .LastPart, .MoreLikeThis, .JustPublished, .AllSeries, .SeeAllSeries, .SeeAllTags, .NothingPublished, .PreviousPage, .NextPage, .AllParts, .StartReading, .Status, .Ongoing, .Completed, .Parts, .LastUpdated, .NoPartsInSeries, .NoPartsWithTag, .SearchPlaceholder, .Results, .NoResults, .NotFoundTitle, .NotFoundBody, .BackHome, .RemovedTitle, .RemovedBody, .Privacy, .Terms, .About, .AdultMark, .AgeTitle, .AgeBody, .AgeConfirm, .AgeDecline]
+}
