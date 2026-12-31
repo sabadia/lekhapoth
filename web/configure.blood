@@ -1,0 +1,259 @@
+namespace lekhapoth.web
+
+// The tenant's own configuration in the admin. `administer` has already checked
+// `settings.manage` before anything here changes the database.
+
+priv const NAME_MAX: u64 = 80
+priv const TEXT_MAX: u64 = 60_000
+/// A page of Bangla is nine bytes a character once a browser has encoded it.
+pub const ADMIN_FORM_BYTES: u64 = 262_144
+
+pub fn settings_sections() -> Vec<str> {
+    ["features", "branding", "navigation", "home", "pages"]
+}
+
+pub fn is_settings_section(section: str) -> bool {
+    settings_sections().contains(section)
+}
+
+pub fn section_title(section: str) -> lekhapoth.i18n.Msg {
+    if section == "features" { .Features }
+    else if section == "branding" { .Branding }
+    else if section == "navigation" { .Navigation }
+    else if section == "home" { .HomePage }
+    else { .Pages }
+}
+
+priv fn features() -> Vec<(str, lekhapoth.i18n.Msg)> {
+    [("registration", .Registration), ("library", .Library), ("search", .Search), ("reactions", .Reactions), ("reports", .Reports), ("offline", .OfflineReading)]
+}
+
+priv fn keep(mut db: bsqlite.Database, key: str, value: str, now_ms: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    lekhapoth.store.set_setting(mut db, key, std.json.encode<str>(value.clone()), now_ms)?
+}
+
+/// A field as typed, with a browser's line ends made plain.
+priv fn typed(body: str, name: str) -> str {
+    form_field(body, name).replace("\r\n", "\n").trim().clone()
+}
+
+priv fn change_features(mut db: bsqlite.Database, body: str, now_ms: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    for (feature, _) in features() {
+        let on = !form_field(body, "f_$feature").is_empty()
+        lekhapoth.store.set_setting(mut db, "feature.$feature", if on { "true" } else { "false" }, now_ms)?
+    }
+}
+
+priv fn change_branding(mut db: bsqlite.Database, body: str, now_ms: i64) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
+    let name = typed(body, "name")
+    let colour = typed(body, "colour")
+    let dark = typed(body, "colour_dark")
+    let font = typed(body, "font")
+    let image = typed(body, "share_image")
+    let about_bn = typed(body, "description_bn")
+    let about_en = typed(body, "description_en")
+    let languages = typed(body, "languages")
+    let language = typed(body, "language")
+    let fine = !name.is_empty() && name.len() <= NAME_MAX
+        && (colour.is_empty() || is_colour(colour)) && (dark.is_empty() || is_colour(dark))
+        && (font.is_empty() || font == "system")
+        && (image.is_empty() || (image.starts_with("https://") && image.len() <= 500))
+        && about_bn.len() <= 1000 && about_en.len() <= 1000
+        && (languages == "both" || languages == "bn" || languages == "en")
+        && (language.is_empty() || language == "bn" || language == "en")
+    if !fine { return false }
+    for (key, value) in [("site_name", name), ("brand.colour", colour), ("brand.colour_dark", dark), ("brand.font", font), ("brand.share_image", image), ("seo.description.bn", about_bn), ("seo.description.en", about_en), ("site.languages", languages), ("site.language", language)] {
+        keep(mut db, key, value, now_ms)?
+    }
+    true
+}
+
+priv fn joined(names: Vec<str>) -> str {
+    let out = ""
+    for i in 0..names.len() {
+        if i > 0 { out.push(",") }
+        out.push(names[i])
+    }
+    out
+}
+
+priv fn change_home(mut db: bsqlite.Database, body: str, now_ms: i64) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
+    let order: Vec<str> = []
+    for position in ["1", "2", "3"] {
+        for name in ["latest", "series", "tags"] {
+            if form_field(body, "at_$name") == position { order.push(name.clone()) }
+        }
+    }
+    let bn = typed(body, "intro_bn")
+    let en = typed(body, "intro_en")
+    if order.is_empty() || bn.len() > TEXT_MAX || en.len() > TEXT_MAX { return false }
+    keep(mut db, "home.sections", joined(order), now_ms)?
+    keep(mut db, "home.intro.bn", bn, now_ms)?
+    keep(mut db, "home.intro.en", en, now_ms)?
+    true
+}
+
+/// Applies one settings form. `false` when a value is not acceptable; nothing
+/// is changed then.
+pub fn change_settings(mut db: bsqlite.Database, section: str, body: str, now_ms: i64) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
+    if section == "features" {
+        change_features(mut db, body, now_ms)?
+        true
+    } else if section == "branding" {
+        change_branding(mut db, body, now_ms)?
+    } else if section == "home" {
+        change_home(mut db, body, now_ms)?
+    } else if section == "navigation" {
+        let menu = typed(body, "menu")
+        if menu.len() > 4000 || parse_menu(menu).is_none() { return false }
+        keep(mut db, "nav.menu", menu, now_ms)?
+        true
+    } else if section == "pages" {
+        let name = form_field(body, "name")
+        let code = form_field(body, "code")
+        let text = typed(body, "text")
+        if (name != "about" && name != "terms" && name != "privacy") || (code != "bn" && code != "en") || text.len() > TEXT_MAX { return false }
+        keep(mut db, "page.$name.$code", text, now_ms)?
+        true
+    } else {
+        false
+    }
+}
+
+priv fn start(mut b: html.Buffer, lang: lekhapoth.i18n.Lang, section: str) {
+    b.open("form", [("class", "account wide"), ("method", "post"), ("action", "${base(lang)}/admin/$section")])
+}
+
+priv fn finish(mut b: html.Buffer, lang: lekhapoth.i18n.Lang) {
+    b.element("button", [("class", "button primary"), ("type", "submit")], t(lang, .Save))
+    b.close("form")
+}
+
+priv fn setting_field(mut b: html.Buffer, label: str, name: str, value: str) {
+    b.open("label", [])
+    b.element("span", [], label)
+    b.void_element("input", [("type", "text"), ("name", name.clone()), ("value", value.clone())])
+    b.close("label")
+}
+
+priv fn area(mut b: html.Buffer, label: str, name: str, value: str, rows: str) {
+    b.open("label", [])
+    b.element("span", [], label)
+    // A browser drops one leading newline; the value is stored trimmed.
+    b.element("textarea", [("name", name.clone()), ("rows", rows.clone())], value)
+    b.close("label")
+}
+
+/// A `<select>`. The html package takes one only through its scoped form:
+/// `open("select")` writes nothing at all.
+pub fn drop_down(mut b: html.Buffer, name: str, described: str, chosen: str, options: Vec<(str, str)>) {
+    b.element_with("select", { t =>
+        html.Tag.attr(mut t, "name", name)
+        if !described.is_empty() { html.Tag.attr(mut t, "aria-label", described) }
+    }) { inner =>
+        for i in 0..options.len() {
+            if options[i].0 == chosen {
+                inner.element("option", [("value", options[i].0.clone()), ("selected", "selected")], options[i].1.clone())
+            } else {
+                inner.element("option", [("value", options[i].0.clone())], options[i].1.clone())
+            }
+        }
+    }
+}
+
+priv fn choice(mut b: html.Buffer, label: str, name: str, chosen: str, options: Vec<(str, str)>) {
+    b.open("label", [])
+    b.element("span", [], label)
+    drop_down(mut b, name, "", chosen, options)
+    b.close("label")
+}
+
+priv fn features_form(mut b: html.Buffer, lang: lekhapoth.i18n.Lang, look: Look) {
+    start(mut b, lang, "features")
+    for (feature, label) in features() {
+        b.open("label", [("class", "tick")])
+        if Look.on(look, feature) {
+            b.void_element("input", [("type", "checkbox"), ("name", "f_$feature"), ("value", "1"), ("checked", "checked")])
+        } else {
+            b.void_element("input", [("type", "checkbox"), ("name", "f_$feature"), ("value", "1")])
+        }
+        b.element("span", [], t(lang, label))
+        b.close("label")
+    }
+    finish(mut b, lang)
+}
+
+priv fn branding_form(mut b: html.Buffer, lang: lekhapoth.i18n.Lang, look: Look, site: str) {
+    let bn = lekhapoth.i18n.Lang.name(.Bn)
+    let en = lekhapoth.i18n.Lang.name(.En)
+    start(mut b, lang, "branding")
+    setting_field(mut b, t(lang, .SiteName), "name", site)
+    setting_field(mut b, t(lang, .Colour), "colour", Look.text(look, "brand.colour"))
+    setting_field(mut b, t(lang, .DarkColour), "colour_dark", Look.text(look, "brand.colour_dark"))
+    choice(mut b, t(lang, .Font), "font", Look.text(look, "brand.font"), [("", t(lang, .FontBundled)), ("system", t(lang, .FontSystem))])
+    setting_field(mut b, t(lang, .ShareImage), "share_image", Look.text(look, "brand.share_image"))
+    area(mut b, "${t(lang, .SiteDescription)} ($bn)", "description_bn", Look.text(look, "seo.description.bn"), "3")
+    area(mut b, "${t(lang, .SiteDescription)} ($en)", "description_en", Look.text(look, "seo.description.en"), "3")
+    let served = Look.languages(look)
+    let chosen = if served.len() == 1 { served[0].clone() } else { "both" }
+    choice(mut b, t(lang, .Languages), "languages", chosen, [("both", t(lang, .BothLanguages)), ("bn", bn.clone()), ("en", en.clone())])
+    choice(mut b, t(lang, .DefaultLanguage), "language", Look.text(look, "site.language"), [("", t(lang, .AsRegistered)), ("bn", bn), ("en", en)])
+    b.element("p", [("class", "meta")], t(lang, .LogoLater))
+    finish(mut b, lang)
+}
+
+priv fn home_form(mut b: html.Buffer, lang: lekhapoth.i18n.Lang, look: Look) {
+    let order = Look.sections(look)
+    start(mut b, lang, "home")
+    for (name, label) in [("latest", lekhapoth.i18n.Msg.LatestSection), ("series", lekhapoth.i18n.Msg.Series), ("tags", lekhapoth.i18n.Msg.Tags)] {
+        let at = "0"
+        for i in 0..order.len() {
+            if order[i] == name { at = "${i + 1}" }
+        }
+        let positions: Vec<(str, str)> = []
+        for n in 0..4 {
+            positions.push(("$n", lekhapoth.i18n.number(lang, n.to_i64())))
+        }
+        choice(mut b, "${t(lang, label)}: ${t(lang, .SectionOrder)}", "at_$name", at, positions)
+    }
+    for code in ["bn", "en"] {
+        let language = if code == "bn" { lekhapoth.i18n.Lang.name(.Bn) } else { lekhapoth.i18n.Lang.name(.En) }
+        area(mut b, "${t(lang, .IntroText)} ($language)", "intro_$code", Look.text(look, "home.intro.$code"), "4")
+    }
+    finish(mut b, lang)
+}
+
+priv fn pages_forms(mut b: html.Buffer, lang: lekhapoth.i18n.Lang, look: Look) {
+    b.element("p", [("class", "meta")], t(lang, .PageHelp))
+    for (name, label) in [("about", lekhapoth.i18n.Msg.About), ("terms", lekhapoth.i18n.Msg.Terms), ("privacy", lekhapoth.i18n.Msg.Privacy)] {
+        for code in ["bn", "en"] {
+            let language = if code == "bn" { lekhapoth.i18n.Lang.name(.Bn) } else { lekhapoth.i18n.Lang.name(.En) }
+            start(mut b, lang, "pages")
+            b.void_element("input", [("type", "hidden"), ("name", "name"), ("value", name.clone())])
+            b.void_element("input", [("type", "hidden"), ("name", "code"), ("value", code.clone())])
+            area(mut b, "${t(lang, label)} ($language)", "text", Look.text(look, "page.$name.$code"), "8")
+            finish(mut b, lang)
+        }
+    }
+}
+
+/// One settings screen with what is stored now. `problem` is shown above it.
+pub fn settings_content(lang: lekhapoth.i18n.Lang, section: str, look: Look, site: str, problem: str) -> str {
+    let b = html.Buffer.new()
+    b.element("h1", [], t(lang, section_title(section)))
+    if !problem.is_empty() { b.element("p", [("class", "problem"), ("role", "alert")], problem) }
+    if section == "features" {
+        features_form(mut b, lang, look)
+    } else if section == "branding" {
+        branding_form(mut b, lang, look, site)
+    } else if section == "home" {
+        home_form(mut b, lang, look)
+    } else if section == "navigation" {
+        start(mut b, lang, "navigation")
+        area(mut b, t(lang, .MenuHelp), "menu", Look.text(look, "nav.menu"), "8")
+        finish(mut b, lang)
+    } else {
+        pages_forms(mut b, lang, look)
+    }
+    b.to_str()
+}

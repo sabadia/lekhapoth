@@ -13,3 +13,14 @@ pub fn set_setting(mut db: bsqlite.Database, key: str, json: str, now_ms: i64) n
     let params: Vec<bsqlite.OwnedVal> = [text(key), text(json), .Int(now_ms)]
     let _ = bsqlite.Database.exec_params(mut db, "INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at", params.view_of())?
 }
+
+/// Every setting of the tenant, as `(key, JSON text)`.
+pub fn all_settings(mut db: bsqlite.Database) -> Vec<(str, str)> needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let params: Vec<bsqlite.OwnedVal> = []
+    let rows = bsqlite.Database.query_params(mut db, "SELECT key, value FROM settings", params.view_of())?
+    let out: Vec<(str, str)> = []
+    for i in 0..rows.len() {
+        out.push((column(rows, i, 0)?, column(rows, i, 1)?))
+    }
+    out
+}

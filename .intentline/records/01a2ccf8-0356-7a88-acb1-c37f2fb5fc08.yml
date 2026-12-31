@@ -1,0 +1,29 @@
+schema_version: 1
+id: 01a2ccf8-0356-7a88-acb1-c37f2fb5fc08
+status: draft
+created_at: '2026-12-31T16:38:55Z'
+updated_at: '2026-12-31T16:38:55Z'
+affirmed_at: null
+affirmed_by: null
+author:
+  kind: human
+  name: null
+  tool: null
+goal: The worker waits and retries when the database is not usable right after an update, and says which step failed
+constraints: []
+rejected: []
+assumptions: []
+falsifier: ''
+evidence: []
+links:
+- path: worker/worker.blood
+  start_line: null
+  end_line: null
+- path: worker/worker_tests.blood
+  start_line: null
+  end_line: null
+adr: null
+risks: []
+source:
+  kind: flags
+  ref: null

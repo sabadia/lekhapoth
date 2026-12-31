@@ -66,3 +66,21 @@ test "a failing job waits longer each time and is given up after five tries" {
         assert count(mut control, "SELECT COUNT(*) FROM jobs WHERE status = 'failed' AND attempts = 5")? == 1
     }
 }
+
+test "a database that cannot be opened is tried again, then given up on" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("ready")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        std.sys.Fs.make_dir_all("${dir.path()}/control.db")?
+        provide { std.sys.Clock.Fixed } {
+            let found = ready(dir.path(), 3)
+            match move found {
+                .None => {}
+                .Some(db) => {
+                    bsqlite.Database.close(move db)
+                    assert false
+                }
+            }
+        }
+    }
+}

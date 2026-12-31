@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.0](https://github.com/sabadia/lekhapoth/compare/v0.7.0...v0.8.0) (2026-12-31)
+
+
+### Features
+
+* add tenant settings for features, branding, menu and pages ([#111](https://github.com/sabadia/lekhapoth/issues/111)) ([4cd6b92](https://github.com/sabadia/lekhapoth/commit/4cd6b92e917d3b1f217feed2c8c395e60da50fe154c8067094973d3a5e573de1)), refs [#38](https://github.com/sabadia/lekhapoth/issues/38)
+
 ## [0.7.0](https://github.com/sabadia/lekhapoth/compare/v0.6.0...v0.7.0) (2026-12-31)
 
 
