@@ -1,0 +1,201 @@
+namespace lekhapoth.web
+
+// Registering, signing in and signing out. Checking a password takes a good
+// part of a second on the production box, so these run on a worker thread and
+// hold the lock only while they read or write, never while they hash.
+
+/// How long a sign-in lasts.
+priv const SESSION_SECONDS: u64 = 2_592_000
+/// Against the per-caller budget of 300 a minute: ten tries a minute.
+priv const AUTH_WEIGHT: u64 = 30
+priv const PASSWORD_MIN: u64 = 12
+priv const PASSWORD_MAX: u64 = 128
+/// Verified against when there is no such user, so the time taken does not say
+/// whether an address is registered.
+priv const NO_SUCH_USER: str = "$$argon2id$$v=19$$m=19456,t=2,p=1$$bm8gc3VjaCB1c2VyIGhlcmU$$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+
+/// One posted form and what came with it.
+pub struct Submission {
+    pub host: str,
+    pub path: str,
+    pub body: str,
+    pub cookie: str,
+    pub origin: str,
+    pub client: str,
+}
+
+/// The value of one field of a form body, where `+` is a space.
+pub fn form_field(body: str, name: str) -> str {
+    query_param(body.replace("+", " "), name)
+}
+
+/// Whether the browser says the form was on this site.
+pub fn same_origin(origin: str, host: str) -> bool {
+    let secure = origin_of(host)
+    origin == secure || origin == secure.replace("https://", "http://")
+}
+
+/// The session token in a `Cookie` header, or empty.
+pub fn session_token(cookie: str) -> str {
+    for pair in cookie.split(";") {
+        let one = pair.trim()
+        if one.starts_with("sid=") { return one[4..one.len()].clone() }
+    }
+    ""
+}
+
+/// What the database keeps of a token.
+pub fn token_hash(token: str) -> str {
+    let digest = std.crypto.sha256(std.bytes.of_str(token).view_of())
+    std.enc.hex_str(digest)
+}
+
+priv fn random_id() -> str needs { std.sys.Random } fails { std.os.Errno } {
+    let hex = std.enc.hex_str(std.sys.Random.bytes(16)?.view_of())
+    "${hex[0..8]}-${hex[8..12]}-${hex[12..16]}-${hex[16..20]}-${hex[20..32]}"
+}
+
+priv fn session_cookie(token: str, seconds: u64) -> str {
+    "sid=$token; Path=/; Max-Age=$seconds; SameSite=Lax; HttpOnly; Secure"
+}
+
+/// Sends the browser to `location`, setting the session cookie.
+priv fn signed(location: str, cookie: str) -> http.Response {
+    let response = secured(http.Response.with_header(http.Response.text(303, ""), "location", location), "text/plain; charset=utf-8")
+    let kept = http.Response.with_header(move response, "set-cookie", cookie)
+    http.Response.with_header(move kept, "cache-control", "private, no-store")
+}
+
+/// What the first look at the database found.
+priv enum Found {
+    /// The answer is already known.
+    Done { answer: Answer },
+    Proceed { tenant: str, site: u64, lang: lekhapoth.i18n.Lang, name: str, action: Page, email: str, user_id: str, stored: str, local: bool },
+}
+
+priv fn form_answer(status: u16, lang: lekhapoth.i18n.Lang, name: str, action: Page, email: str, problem: str) -> http.Response {
+    let content = if action is .SignUp { sign_up_content(lang, email, problem) } else { sign_in_content(lang, email, problem) }
+    let title = lekhapoth.i18n.tr(lang, if action is .SignUp { .SignUp } else { .SignIn })
+    let response = shown(status, lang, name, if action is .SignUp { "/signup" } else { "/signin" }, title, content)
+    http.Response.with_header(move response, "cache-control", "private, no-store")
+}
+
+priv fn look_up(mut app: App, sent: Submission) -> Found needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } fails { bsqlite.Error, std.Malformed, std.json.Bad } {
+    let resolved = lekhapoth.tenant.Registry.resolve(mut app.registry, sent.host)?
+    let .Active { tenant, site } = resolved else { return .Done { answer: answer(plain(404, "not found"), "", .Unmatched) } }
+    let target = parse_path(sent.path)
+    let .Show { lang, page } = target else { return .Done { answer: answer(plain(404, "not found"), tenant.id, .Unmatched) } }
+    if !(page is .SignIn) && !(page is .SignUp) && !(page is .SignOut) {
+        return .Done { answer: answer(plain(405, "method not allowed"), tenant.id, .Unmatched) }
+    }
+    if !same_origin(sent.origin, sent.host) { return .Done { answer: answer(plain(403, "forbidden"), tenant.id, .Auth) } }
+    let code = lekhapoth.i18n.Lang.code(lang)
+    let now_ms = std.sys.Clock.wall().ns / 1_000_000
+    if page is .SignOut {
+        lekhapoth.store.end_session(mut app.registry.sites[site], token_hash(session_token(sent.cookie)), now_ms)?
+        return .Done { answer: answer(signed("/$code", session_cookie("", 0)), tenant.id, .Auth) }
+    }
+    if page is .SignUp && lekhapoth.store.setting(mut app.registry.sites[site], "feature.registration")? == .Some("false") {
+        return .Done { answer: answer(plain(404, "not found"), tenant.id, .Unmatched) }
+    }
+    let name = lekhapoth.tenant.Registry.site_name(mut app.registry, tenant, site)?
+    let email = lekhapoth.domain.normalize_email(form_field(sent.body, "email")) ?? ""
+    let now = std.sys.Clock.now()
+    // By caller, and by address so many callers cannot work on one account.
+    if throttled(mut app, "auth ${tenant.id} ${sent.client}", AUTH_WEIGHT, now) > 0 || throttled(mut app, "auth ${tenant.id} @$email", AUTH_WEIGHT, now) > 0 {
+        return .Done { answer: answer(form_answer(429, lang, name, page, email, lekhapoth.i18n.tr(lang, .TooManyTries)), tenant.id, .Auth) }
+    }
+    let user_id = ""
+    let stored = ""
+    let local = true
+    if page is .SignIn && !email.is_empty() {
+        if lekhapoth.store.user_by_email(mut app.registry.sites[site], email)? is .Some(user) {
+            if user.active {
+                user_id = user.id.clone()
+                if user.account_id.is_empty() {
+                    stored = user.password_hash.clone()
+                } else {
+                    local = false
+                    stored = lekhapoth.tenant.Registry.member_password(mut app.registry, user.account_id, tenant.id)?
+                }
+            }
+        }
+    }
+    .Proceed { tenant: tenant.id.clone(), site, lang, name, action: page.clone(), email, user_id, stored, local }
+}
+
+/// Stores a new session and sends the reader to their account.
+priv fn begin(mut app: App, tenant: str, site: u64, lang: lekhapoth.i18n.Lang, user_id: str) -> Answer needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { bsqlite.Error, std.os.Errno } {
+    let token = std.enc.base64_str(std.sys.Random.bytes(32)?.view_of(), .UrlNoPad)
+    let now_ms = std.sys.Clock.wall().ns / 1_000_000
+    let id = random_id()?
+    lekhapoth.store.start_session(mut app.registry.sites[site], id, user_id, token_hash(token), now_ms, now_ms + SESSION_SECONDS.to_i64() * 1000)?
+    answer(signed("/${lekhapoth.i18n.Lang.code(lang)}/account", session_cookie(token, SESSION_SECONDS)), tenant, .Auth)
+}
+
+priv fn join(mut app: App, tenant: str, site: u64, lang: lekhapoth.i18n.Lang, email: str, display_name: str, hash: str) -> Option<Answer> needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { bsqlite.Error, std.os.Errno, std.Malformed } {
+    let id = random_id()?
+    let now_ms = std.sys.Clock.wall().ns / 1_000_000
+    if !lekhapoth.store.create_user(mut app.registry.sites[site], id, email, display_name, hash, now_ms)? { return .None }
+    .Some(begin(mut app, tenant, site, lang, id)?)
+}
+
+priv fn finish_sign_in(mut app: App, tenant: str, site: u64, lang: lekhapoth.i18n.Lang, user_id: str, rehashed: str) -> Answer needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { bsqlite.Error, std.os.Errno } {
+    if !rehashed.is_empty() {
+        lekhapoth.store.set_password_hash(mut app.registry.sites[site], user_id, rehashed, std.sys.Clock.wall().ns / 1_000_000)?
+    }
+    begin(mut app, tenant, site, lang, user_id)?
+}
+
+priv fn broken() -> Answer needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("sign-in failed: internal error")
+    answer(plain(500, "internal error"), "", .Unmatched)
+}
+
+/// The answer to a posted form.
+pub fn submit(app: std.sync.Shared<std.sync.Mutex<App>>, sent: Submission) -> Answer needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } {
+    let looked: Option<Found> = std.sync.Shared.with_mutex(app, { mut a =>
+        let found: Option<Found> = try look_up(mut a, sent)
+        found
+    })
+    let .Some(found) = looked else { return broken() }
+    match found {
+        .Done { answer: done } => done.clone()
+        .Proceed { tenant, site, lang, name, action, email, user_id, stored, local } => {
+            let password = form_field(sent.body, "password")
+            if action is .SignIn {
+                let usable = !user_id.is_empty() && !stored.is_empty() && password.len() <= PASSWORD_MAX
+                let matched = lekhapoth.domain.verify_password(if usable { password } else { "" }, if usable { stored } else { NO_SUCH_USER })
+                if !usable || !matched {
+                    return answer(form_answer(401, lang, name, action, email, lekhapoth.i18n.tr(lang, .BadSignIn)), tenant, .Auth)
+                }
+                let rehashed = ""
+                if local && lekhapoth.domain.needs_rehash(stored) {
+                    let salt: Option<Vec<u8>> = try std.sys.Random.bytes(16)
+                    if salt is .Some(s) { rehashed = lekhapoth.domain.hash_password(password, s.view_of()) ?? "" }
+                }
+                let done: Option<Answer> = std.sync.Shared.with_mutex(app, { mut a =>
+                    let got: Option<Answer> = try finish_sign_in(mut a, tenant, site, lang, user_id, rehashed)
+                    got
+                })
+                return done ?? broken()
+            }
+            let display = form_field(sent.body, "name").trim().clone()
+            if email.is_empty() || display.is_empty() || display.len() > 200 || password.len() < PASSWORD_MIN || password.len() > PASSWORD_MAX {
+                return answer(form_answer(400, lang, name, action, email, lekhapoth.i18n.tr(lang, .SignUpRules)), tenant, .Auth)
+            }
+            let salt: Option<Vec<u8>> = try std.sys.Random.bytes(16)
+            let .Some(s) = salt else { return broken() }
+            let .Some(hash) = lekhapoth.domain.hash_password(password, s.view_of()) else { return broken() }
+            let done: Option<Option<Answer>> = std.sync.Shared.with_mutex(app, { mut a =>
+                let got: Option<Option<Answer>> = try join(mut a, tenant, site, lang, email, display, hash)
+                got
+            })
+            let .Some(joined) = done else { return broken() }
+            match joined {
+                .Some(welcomed) => welcomed.clone()
+                .None => answer(form_answer(400, lang, name, action, email, lekhapoth.i18n.tr(lang, .SignUpFailed)), tenant, .Auth)
+            }
+        }
+    }
+}

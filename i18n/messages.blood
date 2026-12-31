@@ -57,6 +57,19 @@ pub enum Msg {
     AgeBody,
     AgeConfirm,
     AgeDecline,
+    SignIn,
+    SignUp,
+    SignOut,
+    Account,
+    Email,
+    Password,
+    YourName,
+    BadSignIn,
+    SignUpRules,
+    SignUpFailed,
+    TooManyTries,
+    NoAccount,
+    HaveAccount,
 }
 
 /// `(Bangla, English)`.
@@ -109,6 +122,19 @@ priv fn both(msg: Msg) -> (str, str) {
         .AgeBody => ("এই সাইটে প্রাপ্তবয়স্কদের জন্য লেখা রয়েছে। প্রবেশ করতে হলে আপনার বয়স অবশ্যই ১৮ বছর বা তার বেশি হতে হবে। প্রবেশ করে আপনি ব্যবহারের শর্তাবলী ও গোপনীয়তা নীতি মেনে নিচ্ছেন।", "This site publishes writing for adults. You must be 18 or older to enter. By entering you accept the Terms of Service and Privacy Policy.")
         .AgeConfirm => ("হ্যাঁ, আমার বয়স ১৮ বা তার বেশি", "Yes, I am 18 or older")
         .AgeDecline => ("না, এখান থেকে চলে যাই", "No, take me away")
+        .SignIn => ("সাইন ইন", "Sign in")
+        .SignUp => ("নতুন অ্যাকাউন্ট", "Create account")
+        .SignOut => ("সাইন আউট", "Sign out")
+        .Account => ("অ্যাকাউন্ট", "Account")
+        .Email => ("ইমেইল", "Email")
+        .Password => ("পাসওয়ার্ড", "Password")
+        .YourName => ("আপনার নাম", "Your name")
+        .BadSignIn => ("ইমেইল বা পাসওয়ার্ড মেলেনি।", "The email or password is not right.")
+        .SignUpRules => ("একটি ঠিক ইমেইল, আপনার নাম, আর কমপক্ষে ১২ অক্ষরের পাসওয়ার্ড দিন।", "Give a real email address, your name and a password of at least 12 characters.")
+        .SignUpFailed => ("অ্যাকাউন্টটি তৈরি করা যায়নি। আগে থেকে থাকলে সাইন ইন করুন।", "The account could not be created. If you already have one, sign in.")
+        .TooManyTries => ("অনেকবার চেষ্টা হয়েছে। এক মিনিট পরে আবার চেষ্টা করুন।", "Too many tries. Try again in a minute.")
+        .NoAccount => ("নতুন অ্যাকাউন্ট খুলুন", "Create an account")
+        .HaveAccount => ("আগে থেকেই অ্যাকাউন্ট আছে? সাইন ইন করুন", "Already have an account? Sign in")
     }
 }
 
@@ -122,5 +148,5 @@ pub fn tr(lang: Lang, msg: Msg) -> str {
 
 /// Every message, for tests that walk them.
 pub fn all_messages() -> Vec<Msg> {
-    [.Home, .Series, .Tags, .Search, .SkipToContent, .ChangeLanguage, .Words, .Part, .CoverImage, .Published, .PreviousPart, .NextPart, .NoPreviousPart, .LastPart, .MoreLikeThis, .JustPublished, .AllSeries, .SeeAllSeries, .SeeAllTags, .NothingPublished, .PreviousPage, .NextPage, .AllParts, .StartReading, .Status, .Ongoing, .Completed, .Parts, .LastUpdated, .NoPartsInSeries, .NoPartsWithTag, .SearchPlaceholder, .Results, .NoResults, .NotFoundTitle, .NotFoundBody, .BackHome, .RemovedTitle, .RemovedBody, .Privacy, .Terms, .About, .AdultMark, .AgeTitle, .AgeBody, .AgeConfirm, .AgeDecline]
+    [.Home, .Series, .Tags, .Search, .SkipToContent, .ChangeLanguage, .Words, .Part, .CoverImage, .Published, .PreviousPart, .NextPart, .NoPreviousPart, .LastPart, .MoreLikeThis, .JustPublished, .AllSeries, .SeeAllSeries, .SeeAllTags, .NothingPublished, .PreviousPage, .NextPage, .AllParts, .StartReading, .Status, .Ongoing, .Completed, .Parts, .LastUpdated, .NoPartsInSeries, .NoPartsWithTag, .SearchPlaceholder, .Results, .NoResults, .NotFoundTitle, .NotFoundBody, .BackHome, .RemovedTitle, .RemovedBody, .Privacy, .Terms, .About, .AdultMark, .AgeTitle, .AgeBody, .AgeConfirm, .AgeDecline, .SignIn, .SignUp, .SignOut, .Account, .Email, .Password, .YourName, .BadSignIn, .SignUpRules, .SignUpFailed, .TooManyTries, .NoAccount, .HaveAccount]
 }

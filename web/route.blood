@@ -10,6 +10,11 @@ pub enum Page {
     Tags,
     Tag { tag: str },
     Search,
+    SignIn,
+    SignUp,
+    /// Only ever posted to.
+    SignOut,
+    Account,
     /// `about`, `terms` or `privacy`, written by the tenant.
     Text { name: str },
 }
@@ -49,6 +54,10 @@ priv fn page_of(parts: Vec<str>) -> Option<Page> {
         if first == "series" { return .Some(.SeriesList) }
         if first == "tags" { return .Some(.Tags) }
         if first == "search" { return .Some(.Search) }
+        if first == "signin" { return .Some(.SignIn) }
+        if first == "signup" { return .Some(.SignUp) }
+        if first == "signout" { return .Some(.SignOut) }
+        if first == "account" { return .Some(.Account) }
         if first == "about" || first == "terms" || first == "privacy" { return .Some(.Text { name: first }) }
         return .None
     }

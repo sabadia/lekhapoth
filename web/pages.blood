@@ -209,3 +209,43 @@ pub fn message_content(lang: lekhapoth.i18n.Lang, title: str, body: str) -> str 
     anchor(mut b, base(lang), "button", t(lang, .BackHome))
     b.to_str()
 }
+
+priv fn labelled_input(mut b: html.Buffer, label: str, kind: str, name: str, value: str, complete: str) {
+    b.open("label", [])
+    b.text(label)
+    b.void_element("input", [("type", kind.clone()), ("name", name.clone()), ("value", value.clone()), ("autocomplete", complete.clone()), ("required", "required")])
+    b.close("label")
+}
+
+priv fn account_form(lang: lekhapoth.i18n.Lang, joining: bool, email: str, problem: str) -> str {
+    let b = html.Buffer.new()
+    let title = t(lang, if joining { .SignUp } else { .SignIn })
+    let action = if joining { "signup" } else { "signin" }
+    b.element("h1", [], title)
+    if !problem.is_empty() { b.element("p", [("class", "problem"), ("role", "alert")], problem) }
+    b.open("form", [("class", "account"), ("method", "post"), ("action", "${base(lang)}/$action")])
+    if joining { labelled_input(mut b, t(lang, .YourName), "text", "name", "", "name") }
+    labelled_input(mut b, t(lang, .Email), "email", "email", email, "email")
+    labelled_input(mut b, t(lang, .Password), "password", "password", "", if joining { "new-password" } else { "current-password" })
+    if joining { b.element("p", [("class", "meta")], t(lang, .SignUpRules)) }
+    b.element("button", [("class", "button primary"), ("type", "submit")], title)
+    b.close("form")
+    anchor(mut b, "${base(lang)}/${if joining { "signin" } else { "signup" }}", "meta", t(lang, if joining { .HaveAccount } else { .NoAccount }))
+    b.to_str()
+}
+
+pub fn sign_in_content(lang: lekhapoth.i18n.Lang, email: str, problem: str) -> str { account_form(lang, false, email, problem) }
+
+pub fn sign_up_content(lang: lekhapoth.i18n.Lang, email: str, problem: str) -> str { account_form(lang, true, email, problem) }
+
+/// Who is signed in, with the way out.
+pub fn account_content(lang: lekhapoth.i18n.Lang, name: str, email: str) -> str {
+    let b = html.Buffer.new()
+    b.element("h1", [], t(lang, .Account))
+    b.element("p", [], name)
+    b.element("p", [("class", "meta")], email)
+    b.open("form", [("method", "post"), ("action", "${base(lang)}/signout")])
+    b.element("button", [("class", "button"), ("type", "submit")], t(lang, .SignOut))
+    b.close("form")
+    b.to_str()
+}

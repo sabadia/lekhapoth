@@ -1,0 +1,108 @@
+namespace lekhapoth.web
+
+priv fn form(host: str, path: str, body: str, cookie: str = "", origin: str = "") -> Submission {
+    let from = if origin.is_empty() { "https://$host" } else { origin.clone() }
+    Submission { host: host.clone(), path: path.clone(), body: body.clone(), cookie: cookie.clone(), origin: from, client: "203.0.113.9" }
+}
+
+priv fn cookie_of(response: http.Response) -> str {
+    let set = (http.Response.header(response, "set-cookie") ?? "").clone()
+    let first = set.split(";")
+    first[0].clone()
+}
+
+priv fn account_page(app: std.sync.Shared<std.sync.Mutex<App>>, host: str, cookie: str) -> u16 needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } {
+    std.sync.Shared.with_mutex(app, { mut a => respond(mut a, host, "/en/account", "", "", cookie).response.status })
+}
+
+test "a reader signs up, out and in again, and a session stays on its own tenant" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("auth")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let control = lekhapoth.tenant.open_control(dir.path())?
+        defer bsqlite.Database.close(move control)
+        lekhapoth.store.create_tenant(mut control, org("first", "First"), "first.example", 1)?
+        lekhapoth.store.create_tenant(mut control, org("second", "Second"), "second.example", 1)?
+        let shared = std.sync.Shared.new_mutex<App>(serving(dir.path())?)
+        defer std.sync.Shared.release_mutex_with(move shared, { move a => App.close(move a) })
+
+        let details = "name=A+Reader&email=Reader%40Example.com&password=long+enough+password"
+        // A form on another site is refused before anything happens.
+        assert submit(shared, form("first.example", "/en/signup", details, "", "https://evil.example")).response.status == 403
+        let joined = submit(shared, form("first.example", "/en/signup", details)).response
+        assert joined.status == 303
+        assert http.Response.header(joined, "location") == .Some("/en/account")
+        let flags = (http.Response.header(joined, "set-cookie") ?? "").clone()
+        assert flags.contains("HttpOnly") && flags.contains("Secure") && flags.contains("SameSite=Lax")
+        let session = cookie_of(joined)
+        assert account_page(shared, "first.example", session) == 200
+        // The same token means nothing to the other tenant.
+        assert account_page(shared, "second.example", session) == 302
+        assert account_page(shared, "first.example", "sid=made-up") == 302
+
+        // The same address again is refused without saying why.
+        assert submit(shared, form("first.example", "/en/signup", details)).response.status == 400
+
+        let out = submit(shared, form("first.example", "/en/signout", "", session)).response
+        assert out.status == 303
+        assert (http.Response.header(out, "set-cookie") ?? "").contains("Max-Age=0")
+        assert account_page(shared, "first.example", session) == 302
+
+        let wrong = submit(shared, form("first.example", "/en/signin", "email=reader%40example.com&password=not+the+password")).response
+        let unknown = submit(shared, form("first.example", "/en/signin", "email=nobody%40example.com&password=not+the+password")).response
+        assert wrong.status == 401 && unknown.status == 401
+        let back = submit(shared, form("first.example", "/en/signin", "email=reader%40example.com&password=long+enough+password")).response
+        assert back.status == 303
+        assert account_page(shared, "first.example", cookie_of(back)) == 200
+    }
+}
+
+test "short passwords, a closed registration and too many tries are refused" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("auth")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let control = lekhapoth.tenant.open_control(dir.path())?
+        defer bsqlite.Database.close(move control)
+        lekhapoth.store.create_tenant(mut control, org("first", "First"), "first.example", 1)?
+        let shared = std.sync.Shared.new_mutex<App>(serving(dir.path())?)
+        defer std.sync.Shared.release_mutex_with(move shared, { move a => App.close(move a) })
+
+        assert submit(shared, form("first.example", "/en/signup", "name=A&email=a%40b.co&password=short")).response.status == 400
+
+        let db = lekhapoth.tenant.open_site(dir.path(), "first")?
+        defer bsqlite.Database.close(move db)
+        lekhapoth.store.set_setting(mut db, "feature.registration", "false", 2)?
+        assert submit(shared, form("first.example", "/en/signup", "name=A&email=a%40b.co&password=long+enough+password")).response.status == 404
+
+        let last: u16 = 0
+        for _ in 0..12 {
+            last = submit(shared, form("first.example", "/en/signin", "email=a%40b.co&password=guess")).response.status
+        }
+        assert last == 429
+    }
+}
+
+test "a multi-tenant account signs in only where it is a member" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("auth")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let control = lekhapoth.tenant.open_control(dir.path())?
+        defer bsqlite.Database.close(move control)
+        lekhapoth.store.create_tenant(mut control, org("first", "First"), "first.example", 1)?
+        lekhapoth.store.create_tenant(mut control, org("second", "Second"), "second.example", 1)?
+        let hash = lekhapoth.domain.hash_password("long enough password", std.bytes.of_str("0123456789abcdef").view_of()) ?? ""
+        bsqlite.Database.exec(mut control, "INSERT INTO accounts (id, email, password_hash, display_name, created_at) VALUES ('acc', 'two@example.com', '$hash', 'Two', 1); INSERT INTO memberships (account_id, tenant_id, created_at) VALUES ('acc', 'first', 1)")?
+        for id in ["first", "second"] {
+            let db = lekhapoth.tenant.open_site(dir.path(), id)?
+            defer bsqlite.Database.close(move db)
+            bsqlite.Database.exec(mut db, "INSERT INTO users (id, account_id, email, display_name, created_at, updated_at) VALUES ('u', 'acc', 'two@example.com', 'Two', 1, 1)")?
+        }
+        let shared = std.sync.Shared.new_mutex<App>(serving(dir.path())?)
+        defer std.sync.Shared.release_mutex_with(move shared, { move a => App.close(move a) })
+
+        let details = "email=two%40example.com&password=long+enough+password"
+        assert submit(shared, form("first.example", "/en/signin", details)).response.status == 303
+        // A row in the tenant without a membership is not enough.
+        assert submit(shared, form("second.example", "/en/signin", details)).response.status == 401
+    }
+}

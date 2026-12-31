@@ -98,7 +98,7 @@ priv fn moved(lang: lekhapoth.i18n.Lang, path: str) -> http.Response {
 }
 
 /// A reader page of one tenant, from its database.
-priv fn page_response(mut db: bsqlite.Database, lang: lekhapoth.i18n.Lang, page: Page, query: str, site: str, now_ms: i64) -> http.Response needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+priv fn page_response(mut db: bsqlite.Database, lang: lekhapoth.i18n.Lang, page: Page, query: str, site: str, now_ms: i64, cookie: str) -> http.Response needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
     match page {
         .Home => {
             let latest = lekhapoth.store.latest_items(mut db, now_ms, 12)?
@@ -140,6 +140,18 @@ priv fn page_response(mut db: bsqlite.Database, lang: lekhapoth.i18n.Lang, page:
                 terms: lekhapoth.store.search_terms(words), collection: "", tag: "", kind: "", sort: "", limit: 30, offset: 0,
             }, now_ms)?
             shown(200, lang, site, "/search", lekhapoth.i18n.tr(lang, .Search), search_content(lang, words, found))
+        }
+        .SignIn => shown(200, lang, site, "/signin", lekhapoth.i18n.tr(lang, .SignIn), sign_in_content(lang, "", ""))
+        .SignUp => {
+            if lekhapoth.store.setting(mut db, "feature.registration")? == .Some("false") { return not_found(lang, site) }
+            shown(200, lang, site, "/signup", lekhapoth.i18n.tr(lang, .SignUp), sign_up_content(lang, "", ""))
+        }
+        .SignOut => not_found(lang, site)
+        .Account => {
+            let .Some(user) = lekhapoth.store.session_user(mut db, token_hash(session_token(cookie)), now_ms)? else {
+                return redirect("/${lekhapoth.i18n.Lang.code(lang)}/signin")
+            }
+            shown(200, lang, site, "/account", lekhapoth.i18n.tr(lang, .Account), account_content(lang, user.display_name, user.email))
         }
         .Tags => {
             let tags = lekhapoth.store.listed_tags(mut db, now_ms)?
@@ -221,13 +233,17 @@ pub fn respond(mut app: App, host: str, path: str, query: str = "", client: str 
                         let title = lekhapoth.tenant.Registry.site_name(mut app.registry, tenant, site)?
                         let route = route_of(page)
                         let now_ms = std.sys.Clock.wall().ns / 1_000_000
-                        let response = page_response(mut app.registry.sites[site], lang, page, query, title, now_ms)?
+                        let response = page_response(mut app.registry.sites[site], lang, page, query, title, now_ms, cookie)?
                         if response.status == 200 || response.status == 404 || response.status == 410 {
-                            let indexed = response.status == 200 && page != .Search
+                            let personal = page is .SignIn || page is .SignUp || page is .Account
+                            let indexed = response.status == 200 && page != .Search && !personal
                             let number = page_number(query)
                             let here = "${page_path(page)}${if number > 1 && page is .Tag { .. } { "?page=$number" } else { "" }}"
                             let head = address_head(origin_of(host), lang, here, title, tenant.rating == .Adult, indexed)
                             response = with_head(move response, head)?
+                        }
+                        if page is .SignIn || page is .SignUp || page is .Account {
+                            response = http.Response.with_header(move response, "cache-control", "private, no-store")
                         }
                         // The legal pages can be read before agreeing to them.
                         let legal = page is .Text { .. }
@@ -275,6 +291,10 @@ priv fn page_path(page: Page) -> str {
         .Tags => "/tags"
         .Tag { tag } => "/tag/${encoded(tag)}"
         .Search => "/search"
+        .SignIn => "/signin"
+        .SignUp => "/signup"
+        .SignOut => "/signout"
+        .Account => "/account"
         .Text { name } => "/$name"
     }
 }
@@ -315,6 +335,10 @@ priv fn route_of(page: Page) -> lekhapoth.observe.Route {
         .Tag { .. } => .Tag
         .Text { .. } => .Text
         .Search => .Search
+        .SignIn => .Auth
+        .SignUp => .Auth
+        .SignOut => .Auth
+        .Account => .Auth
     }
 }
 
@@ -332,14 +356,49 @@ pub fn App.handle(mut app: App, host: str, path: str, query: str = "", client: s
     got.response.clone()
 }
 
+/// What one request carries for a posted form.
+priv fn submission(req: http.Request) -> Option<Submission> {
+    let path: Option<str> = try std.text.from_utf8_slice(req.path())
+    let body: Option<str> = try std.text.from_utf8_slice(req.body_bytes())
+    let .Some(p) = path else { return .None }
+    let .Some(b) = body else { return .None }
+    .Some(Submission {
+        host: (req.header("host") ?? "").clone(), path: p, body: b,
+        cookie: (req.header("cookie") ?? "").clone(), origin: (req.header("origin") ?? "").clone(),
+        client: (req.header("cf-connecting-ip") ?? "").clone(),
+    })
+}
+
+priv fn posted(app: std.sync.Shared<std.sync.Mutex<App>>, req: http.Request) -> http.Response needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } {
+    let .Some(sent) = submission(req) else { return plain(400, "bad request") }
+    let start = std.sys.Clock.now()
+    let got = submit(app, sent)
+    let finished = lekhapoth.observe.Request {
+        tenant: got.tenant.clone(), route: got.route, status: got.response.status,
+        duration_ms: (std.sys.Clock.now() - start) / 1_000_000,
+    }
+    std.sync.Shared.with_mutex(app, { mut a => lekhapoth.observe.Log.request(mut a.log, finished, std.sys.Clock.wall().ns / 1_000_000) })
+    got.response.clone()
+}
+
+/// Runs posted forms off the thread that serves pages.
+priv layer Forms(app: std.sync.Shared<std.sync.Mutex<App>>): http.WorkerHandler needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } {
+    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        .Reply(posted(app, req))
+    }
+}
+
 layer Site(app: std.sync.Shared<std.sync.Mutex<App>>): http.Exchange needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } {
     fn routes(mut rb: http.RouterBuilder) fails { http.RouteConflict } {
         rb.add_with_plan(.Get, "/", 1, http.BodyPlan.Discard)?
         rb.add_with_plan(.Get, "/*rest", 2, http.BodyPlan.Discard)?
+        rb.add_with_plan(.Post, "/*rest", 3, http.BodyPlan.Worker { max_bytes: Option<u64>.Some(4096) })?
     }
 
     fn handle(meta: http.RequestMeta, mut req: http.Request, body: http.CompletedBody) -> http.Outcome {
         if http.unmatched_response(req) is .Some(unmatched) { return .Reply(unmatched) }
+        // Reached only with no worker threads; normally `Forms` takes these.
+        if meta.route_id == 3 { return .Reply(posted(app, req)) }
         let host = (req.header("host") ?? "").clone()
         let decoded: Option<str> = try std.text.from_utf8_slice(req.path())
         let .Some(path) = decoded else { return .Reply(plain(400, "bad request")) }
@@ -370,10 +429,36 @@ pub fn parse_bind(text: str) -> Option<u32> {
 }
 
 /// Serves every tenant on `addr:port` until the process is stopped.
-pub fn serve(move app: App, addr: u32, port: u16) needs { std.sys.Host } fails { std.sys.IoError, http.RouteConflict } {
+pub fn serve(move app: App, addr: u32, port: u16) needs { std.sys.Host, std.tasks.Tasks } fails { std.sys.IoError, http.WorkerLimitExceeded } {
     let shared = std.sync.Shared.new_mutex<App>(move app)
     defer std.sync.Shared.release_mutex_with(move shared, { move a => App.close(move a) })
-    provide { http.SseHub.None, http.WorkerLane.None, Site(shared), http.Ticker.None, http.PipeLane.None } {
-        http.serve_exchange(port, http.ServeOptions { addr })?
+    provide { http.SseHub.None, Forms(shared) } {
+        // Two hashes at once is what the memory of a small box allows for.
+        let pool = http.WorkerPool.new(http.WorkerConfig {
+            offload: http.OffloadOptions { max_in_flight: 8, retry_after_secs: Option<u64>.Some(5) },
+            workers: 2,
+        })?
+        defer http.WorkerPool.release(move pool)
+        let served: bool = scope {
+            let workers = fork { http.WorkerPool.run(pool) }
+            defer http.WorkerPool.close(pool)
+            // Failures are caught so that the workers are always stopped and joined.
+            let ran: bool = provide { http.WorkerLane.FromPool(pool), Site(shared), http.Ticker.None, http.PipeLane.None } {
+                try {
+                    http.serve_exchange(port, http.ServeOptions { addr })?
+                    true
+                } catch {
+                    std.sys.IoError { .. } => false
+                    _ => {
+                        std.sys.Stdio.eprintln("serve: two routes conflict")
+                        false
+                    }
+                }
+            }
+            http.WorkerPool.close(pool)
+            std.tasks.Task.join_ok<()>(move workers)
+            ran
+        }
+        if !served { fail std.sys.io(std.sys.IoKind.Invalid, "the server stopped with an error") }
     }
 }
