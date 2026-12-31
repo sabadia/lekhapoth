@@ -25,10 +25,33 @@ pub linear struct App {
     priv registry: lekhapoth.tenant.Registry,
     priv log: lekhapoth.observe.Log,
     priv assets: Vec<Asset>,
+    priv api_limit: ratelimit.KeyedLimiter<str>,
 }
 
-pub fn App.new(move registry: lekhapoth.tenant.Registry, move log: lekhapoth.observe.Log, move assets: Vec<Asset>) -> App {
-    App { registry, log, assets }
+/// How often each caller may use the API.
+pub fn api_limiter() -> ratelimit.KeyedLimiter<str> fails { ratelimit.Error } {
+    ratelimit.KeyedLimiter.new(ratelimit.KeyedConfig {
+        rate: ratelimit.Rate.per_minute(API_PER_MINUTE), burst: API_PER_MINUTE, max_keys: 20_000,
+    })?
+}
+
+pub fn App.new(move registry: lekhapoth.tenant.Registry, move log: lekhapoth.observe.Log, move assets: Vec<Asset>, move api_limit: ratelimit.KeyedLimiter<str>) -> App {
+    App { registry, log, assets, api_limit }
+}
+
+/// Seconds to wait before this caller may call again; 0 to go on. A full table
+/// of callers lets new ones through rather than locking everyone out.
+priv fn throttled(mut app: App, caller: str, now_ns: u64) -> u64 {
+    let checked: Option<ratelimit.Decision> = try ratelimit.KeyedLimiter.check(mut app.api_limit, caller.clone(), now_ns)
+    let .Some(decision) = checked else {
+        let _ = ratelimit.KeyedLimiter.retain_recent(mut app.api_limit, now_ns)
+        return 0
+    }
+    match decision {
+        .Allowed => 0
+        .Denied { retry_after_ns } => retry_after_ns / 1_000_000_000 + 1
+        _ => 1
+    }
 }
 
 pub fn App.close(move app: App) needs { std.sys.Fs } {
@@ -135,7 +158,7 @@ priv fn page_response(mut db: bsqlite.Database, lang: lekhapoth.i18n.Lang, page:
 
 /// The answer for one request, decided by the `Host` header first: an unknown
 /// host learns nothing about which paths exist.
-pub fn respond(mut app: App, host: str, path: str, query: str = "") -> Answer needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } {
+pub fn respond(mut app: App, host: str, path: str, query: str = "", client: str = "") -> Answer needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } {
     try {
         match lekhapoth.tenant.Registry.resolve(mut app.registry, host)? {
             .Unknown => answer(plain(404, "not found"), "", .Unmatched)
@@ -151,6 +174,17 @@ pub fn respond(mut app: App, host: str, path: str, query: str = "") -> Answer ne
                             .Some(found) => answer(found.clone(), tenant.id, .Asset)
                             .None => answer(plain(404, "not found"), tenant.id, .Unmatched)
                         }
+                    }
+                    .Api { parts } => {
+                        let now = std.sys.Clock.wall().ns
+                        let now_ms = now / 1_000_000
+                        let wait = throttled(mut app, "${tenant.id} $client", std.sys.Clock.now())
+                        let response = if wait > 0 {
+                            http.Response.with_header(api_error(429, "RATE_LIMIT_EXCEEDED", "Too many requests.", now_ms), "retry-after", "$wait")
+                        } else {
+                            api_response(mut app.registry.sites[site], parts, query, now_ms)?
+                        }
+                        answer(labelled(move response, tenant.rating), tenant.id, .Api)
                     }
                     .Show { lang, page } => {
                         let title = lekhapoth.tenant.Registry.site_name(mut app.registry, tenant, site)?
@@ -173,6 +207,13 @@ pub fn respond(mut app: App, host: str, path: str, query: str = "") -> Answer ne
     }
 }
 
+/// An adult tenant labels what it serves, so filters can act on it.
+priv fn labelled(move response: http.Response, rating: lekhapoth.domain.Rating) -> http.Response {
+    if rating == .General { return response }
+    let marked = http.Response.with_header(move response, "rating", "RTA-5042-1996-1400-1577-RTA")
+    http.Response.with_header(move marked, "x-content-rating", "adult")
+}
+
 priv fn route_of(page: Page) -> lekhapoth.observe.Route {
     match page {
         .Home => .Home
@@ -186,9 +227,9 @@ priv fn route_of(page: Page) -> lekhapoth.observe.Route {
 }
 
 /// Answers a request and records it.
-pub fn App.handle(mut app: App, host: str, path: str, query: str = "") -> http.Response needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } {
+pub fn App.handle(mut app: App, host: str, path: str, query: str = "", client: str = "") -> http.Response needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } {
     let start = std.sys.Clock.now()
-    let got = respond(mut app, host, path, query)
+    let got = respond(mut app, host, path, query, client)
     let finished = lekhapoth.observe.Request {
         tenant: got.tenant.clone(),
         route: got.route,
@@ -212,7 +253,10 @@ layer Site(app: std.sync.Shared<std.sync.Mutex<App>>): http.Exchange needs { std
         let .Some(path) = decoded else { return .Reply(plain(400, "bad request")) }
         let parsed: Option<str> = try std.text.from_utf8_slice(req.query())
         let query = parsed ?? ""
-        .Reply(std.sync.Shared.with_mutex(app, { mut a => App.handle(mut a, host, path, query) }))
+        // Set by cloudflared. The server listens on loopback only, so nothing
+        // else can reach it to forge it.
+        let client = (req.header("cf-connecting-ip") ?? "").clone()
+        .Reply(std.sync.Shared.with_mutex(app, { mut a => App.handle(mut a, host, path, query, client) }))
     }
 }
 

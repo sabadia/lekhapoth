@@ -22,6 +22,7 @@ pub enum Route {
     Health,
     Asset,
     Redirect,
+    Api,
     Unmatched,
 }
 
@@ -37,6 +38,7 @@ fn Route.code(route: Route) -> str {
         .Health => "health"
         .Asset => "asset"
         .Redirect => "redirect"
+        .Api => "api"
         .Unmatched => "unmatched"
     }
 }

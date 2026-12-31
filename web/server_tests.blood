@@ -12,11 +12,12 @@ priv fn body_of(response: http.Response) -> str fails { std.Malformed } {
     }
 }
 
-priv fn serving(dir: str) -> App needs { std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { bsqlite.Error, std.os.Errno, std.sys.IoError, std.Malformed, lekhapoth.store.SchemaTooNew } {
+priv fn serving(dir: str) -> App needs { std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { bsqlite.Error, std.os.Errno, std.sys.IoError, std.Malformed, lekhapoth.store.SchemaTooNew, ratelimit.Error } {
+    let limiter = api_limiter()?
     let registry = lekhapoth.tenant.Registry.open(dir)?
     let log = lekhapoth.observe.Log.new("$dir/logs", 1)
     let style = Asset { name: "style.css", content_type: "text/css; charset=utf-8", bytes: std.bytes.of_str("body{}") }
-    App.new(move registry, move log, [move style])
+    App.new(move registry, move log, [move style], move limiter)
 }
 
 test "each host is answered with its own tenant and an unknown host with nothing" {

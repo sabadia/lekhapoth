@@ -1,0 +1,142 @@
+namespace lekhapoth.web
+
+/// Requests a minute each address may make of one tenant's API.
+pub const API_PER_MINUTE: u64 = 300
+
+/// A query parameter, percent decoded; empty when absent or malformed.
+pub fn query_param(query: str, name: str) -> str {
+    for pair in query.split("&") {
+        if !pair.starts_with("$name=") { continue }
+        let out = ""
+        let done: Option<()> = try std.url.decode_component(pair[name.len() + 1..pair.len()].clone(), mut out)
+        return if done.is_some() { out } else { "" }
+    }
+    ""
+}
+
+priv fn bounded(query: str, name: str, fallback: u64, max: u64) -> Option<u64> {
+    let raw = query_param(query, name)
+    if raw.is_empty() { return .Some(fallback) }
+    let n = std.num.parse_u64(raw) catch {
+        std.Malformed { .. } => 0
+        std.Overflow { .. } => 0
+    }
+    if n >= 1 && n <= max { .Some(n) } else { .None }
+}
+
+priv fn json(status: u16, body: str, cache: str) -> http.Response {
+    let response = secured(http.Response.bytes(status, std.bytes.of_str(body)), "application/json")
+    http.Response.with_header(move response, "cache-control", cache)
+}
+
+priv const LIST_CACHE: str = "public, s-maxage=600, max-age=60"
+priv const ITEM_CACHE: str = "public, s-maxage=86400, max-age=300, stale-while-revalidate=600"
+priv const NO_STORE: str = "no-store"
+
+/// The error envelope every failing call answers with.
+pub fn api_error(status: u16, code: str, message: str, now_ms: i64) -> http.Response {
+    let at = std.time.format_rfc3339(std.time.Timestamp { ns: now_ms * 1_000_000 })
+    json(status, "{\"error\":{\"code\":\"$code\",\"message\":${std.json.encode(message)},\"details\":{},\"request_id\":null,\"timestamp\":\"$at\"}}", NO_STORE)
+}
+
+priv fn enveloped(items: Vec<str>, cursor: str) -> http.Response {
+    let next = if cursor.is_empty() { "null" } else { "\"$cursor\"" }
+    json(200, "{\"data\":[${std.text.join(items, ",")}],\"pagination\":{\"size\":${items.len()},\"next_cursor\":$next,\"has_next\":${!cursor.is_empty()},\"total\":null,\"offset\":null,\"limit\":null},\"meta\":{\"request_id\":null,\"cached\":false,\"response_time_ms\":null}}", LIST_CACHE)
+}
+
+priv fn array(items: Vec<str>) -> http.Response { json(200, "[${std.text.join(items, ",")}]", LIST_CACHE) }
+
+/// The cursor is opaque to clients. It carries no authority: its values only
+/// ever reach the database as bound parameters, so it is not signed.
+pub fn cursor_of(sort: str, after: lekhapoth.store.After) -> str {
+    std.enc.hex_str(std.bytes.of_str("$sort\n${after.key}\n${after.id}"))
+}
+
+/// The position in a cursor made for this `sort`, or `None` for anything else.
+pub fn after_cursor(sort: str, cursor: str) -> Option<lekhapoth.store.After> {
+    let bytes: Option<Vec<u8>> = try std.enc.hex_decode_vec(cursor)
+    let .Some(raw) = bytes else { return .None }
+    let decoded: Option<str> = try std.text.from_utf8(raw.clone())
+    let .Some(text) = decoded else { return .None }
+    let parts = text.split("\n")
+    if parts.len() != 3 || parts[0] != sort { return .None }
+    if sort != "az" {
+        let number: Option<i64> = try std.text.parse_i64(parts[1])
+        if number.is_none() { return .None }
+    }
+    .Some(lekhapoth.store.After { key: parts[1].clone(), id: parts[2].clone() })
+}
+
+priv fn listing(mut db: bsqlite.Database, query: str, collection: str, default_sort: str, now_ms: i64) -> http.Response needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed, std.Overflow } {
+    let .Some(size) = bounded(query, "size", 20, 100) else { return api_error(422, "VALIDATION_ERROR", "size must be between 1 and 100", now_ms) }
+    let sort = query_param(query, "sort")
+    if sort.is_empty() { sort = default_sort.clone() }
+    let order: lekhapoth.store.Sort = if sort == "newest" { .Newest } else if sort == "az" { .Title } else if sort == "order" { .Reading } else { return api_error(422, "VALIDATION_ERROR", "unknown sort", now_ms) }
+    let cursor = query_param(query, "cursor")
+    let after: Option<lekhapoth.store.After> = .None
+    if !cursor.is_empty() {
+        after = after_cursor(sort, cursor)
+        if after.is_none() { return api_error(400, "INVALID_CURSOR", "The pagination cursor is malformed or was not issued for this sort order.", now_ms) }
+    }
+    let filter = lekhapoth.store.Filter { collection: collection.clone(), tag: query_param(query, "tag"), kind: query_param(query, "kind"), sort: order }
+    let got = lekhapoth.store.api_items(mut db, filter, after, size, now_ms)?
+    let next = if got.next is .Some(n) { cursor_of(sort, n) } else { "" }
+    enveloped(got.items, next)
+}
+
+priv fn gone_or_missing(mut db: bsqlite.Database, slug: str, now_ms: i64) -> http.Response needs { std.sys.Fs } fails { bsqlite.Error } {
+    if lekhapoth.store.was_removed(mut db, slug)? {
+        return api_error(410, "CONTENT_QUARANTINED", "This content has been removed and is no longer available.", now_ms)
+    }
+    api_error(404, "CHAPTER_NOT_FOUND", "The requested resource was not found.", now_ms)
+}
+
+/// One `GET /api/v1/...` call; `parts` is the path after `v1`, already decoded.
+pub fn api_response(mut db: bsqlite.Database, parts: Vec<str>, query: str, now_ms: i64) -> http.Response needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed, std.Overflow } {
+    let count = parts.len()
+    let first = if count > 0 { parts[0].clone() } else { "" }
+    let second = if count > 1 { parts[1].clone() } else { "" }
+    let third = if count > 2 { parts[2].clone() } else { "" }
+    if first == "items" {
+        if count == 1 {
+            let slugs = query_param(query, "slugs")
+            if !slugs.is_empty() { return enveloped(lekhapoth.store.api_items_by_slugs(mut db, slugs, now_ms)?, "") }
+            return listing(mut db, query, query_param(query, "collection"), "newest", now_ms)?
+        }
+        if count == 2 && second == "popular" {
+            let .Some(days) = bounded(query, "days", 30, 90) else { return api_error(422, "VALIDATION_ERROR", "days must be between 1 and 90", now_ms) }
+            let .Some(limit) = bounded(query, "limit", 12, 50) else { return api_error(422, "VALIDATION_ERROR", "limit must be between 1 and 50", now_ms) }
+            return enveloped(lekhapoth.store.api_popular(mut db, days, limit, now_ms)?, "")
+        }
+        if count == 2 {
+            if lekhapoth.store.api_item(mut db, second, now_ms)? is .Some(item) { return json(200, item, ITEM_CACHE) }
+            return gone_or_missing(mut db, second, now_ms)?
+        }
+        if count == 3 && third == "similar" {
+            let .Some(limit) = bounded(query, "limit", 6, 50) else { return api_error(422, "VALIDATION_ERROR", "limit must be between 1 and 50", now_ms) }
+            let .Some(item) = lekhapoth.store.readable_item(mut db, second, now_ms)? else { return gone_or_missing(mut db, second, now_ms)? }
+            return enveloped(lekhapoth.store.api_similar(mut db, item.id, limit, now_ms)?, "")
+        }
+    }
+    if first == "collections" {
+        if count == 1 { return array(lekhapoth.store.api_collections(mut db, now_ms)?) }
+        let found = lekhapoth.store.api_collection(mut db, second, now_ms)?
+        if found is .Some(collection) {
+            if count == 2 { return json(200, collection, LIST_CACHE) }
+            if count == 3 && third == "items" { return listing(mut db, query, second, "order", now_ms)? }
+        } else if count <= 3 {
+            return api_error(404, "SERIES_NOT_FOUND", "The requested resource was not found.", now_ms)
+        }
+    }
+    if first == "tags" {
+        if count == 1 { return array(lekhapoth.store.api_tags(mut db, query_param(query, "kind"), now_ms)?) }
+        if count == 2 && second == "aliases" { return json(200, lekhapoth.store.api_tag_aliases(mut db)?, LIST_CACHE) }
+    }
+    if first == "slug-aliases" && count == 3 && (second == "item" || second == "collection") {
+        if lekhapoth.store.current_slug(mut db, second, third)? is .Some(slug) {
+            return json(200, "{\"slug\":${std.json.encode(slug)}}", LIST_CACHE)
+        }
+    }
+    if first == "stats" && count == 1 { return json(200, lekhapoth.store.api_stats(mut db, now_ms)?, "public, s-maxage=900") }
+    api_error(404, "RESOURCE_NOT_FOUND", "The requested resource was not found.", now_ms)
+}

@@ -1,0 +1,234 @@
+namespace lekhapoth.store
+
+// The `/api/v1` payloads. SQLite builds the JSON, so the field names live next
+// to the columns they come from. Every query keeps to `READABLE`.
+
+priv const PUBLIC: str = "i.visibility = 'public' AND c.visibility = 'public'"
+
+priv fn iso(column: str) -> str { "strftime('%Y-%m-%dT%H:%M:%fZ', $column / 1000.0, 'unixepoch')" }
+
+/// The fields of a list entry for item `i` of collection `c` with its counters
+/// `s`, as `json_object` arguments. Tags are added afterwards: `bsqlite` has no
+/// JSON aggregates.
+priv fn item_fields() -> str {
+    "'id', i.id, 'kind', i.kind, 'slug', i.slug, 'title', i.title, 'collection', c.name, 'collectionSlug', c.slug, 'sequenceNumber', i.sequence_number, 'orderIndex', i.order_index, 'synopsis', i.synopsis, 'wordCount', i.word_count, 'durationSeconds', i.duration_seconds, 'publishedAt', ${iso("i.published_at")}, 'updatedAt', ${iso("i.updated_at")}, 'stats', json_object('likeCount', coalesce(s.like_count, 0), 'dislikeCount', coalesce(s.dislike_count, 0), 'favoriteCount', coalesce(s.favorite_count, 0), 'ratingAverage', CASE WHEN s.rating_count > 0 THEN 1.0 * s.rating_sum / s.rating_count END, 'ratingCount', coalesce(s.rating_count, 0), 'viewCount', coalesce(s.view_count, 0)), 'coverUrl', NULL, 'coverThumbUrl', NULL"
+}
+
+priv const FROM_ITEMS: str = "FROM content_items i JOIN collections c ON c.id = i.collection_id LEFT JOIN item_stats s ON s.item_id = i.id"
+
+/// `object` with one more member.
+priv fn with_member(object: str, name: str, value: str) -> str {
+    "${object[0..object.len() - 1]},\"$name\":$value}"
+}
+
+/// Each key's strings, from rows of `(key, string)` already in order.
+priv fn grouped(rows: bsqlite.RowSet) -> Map<str, Vec<str>> fails { std.Malformed } {
+    let out: Map<str, Vec<str>> = Map.new()
+    for row in 0..rows.len() {
+        let key = column(rows, row, 0)?
+        let values = out.lookup(key) ?? []
+        values.push(column(rows, row, 1)?)
+        out.insert(key, values)
+    }
+    out
+}
+
+/// The JSON of the items in rows of `(object, id)`, each given its tags.
+priv fn with_tags(mut db: bsqlite.Database, rows: bsqlite.RowSet, count: u64) -> Vec<str> needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let ids: Vec<str> = []
+    for row in 0..count { ids.push(column(rows, row, 1)?) }
+    let params: Vec<bsqlite.OwnedVal> = [text(std.json.encode(ids))]
+    let tags = grouped(bsqlite.Database.query_params(mut db, "SELECT item_id, tag FROM item_tags WHERE item_id IN (SELECT value FROM json_each(?1)) ORDER BY item_id, position, tag", params.view_of())?)?
+    let out: Vec<str> = []
+    for row in 0..count {
+        let own: Vec<str> = tags.lookup(ids[row]) ?? []
+        out.push(with_member(column(rows, row, 0)?, "tags", std.json.encode(own)))
+    }
+    out
+}
+
+@derive(Copy, Eq, Show)
+pub enum Sort {
+    Newest,
+    Title,
+    Reading,
+}
+
+/// Which listed items to return. Empty strings do not filter.
+@derive(Eq, Show)
+pub struct Filter {
+    pub collection: str,
+    pub tag: str,
+    pub kind: str,
+    pub sort: Sort,
+}
+
+/// Where the previous page ended: the sort value and id of its last item.
+@derive(Eq, Show)
+pub struct After {
+    pub key: str,
+    pub id: str,
+}
+
+@derive(Eq, Show)
+pub struct Listing {
+    pub items: Vec<str>,
+    /// Set when another page follows.
+    pub next: Option<After>,
+}
+
+pub fn api_items(mut db: bsqlite.Database, filter: Filter, after: Option<After>, size: u64, now_ms: i64) -> Listing needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed, std.Overflow } {
+    let (key, direction, beyond) = match filter.sort {
+        .Newest => ("i.published_at", "DESC", "<")
+        .Title => ("i.title", "ASC", ">")
+        .Reading => ("i.order_index", "ASC", ">")
+    }
+    let params: Vec<bsqlite.OwnedVal> = [.Int(now_ms), text(filter.collection), text(filter.tag), text(filter.kind)]
+    let where = "$READABLE AND $PUBLIC AND (?2 = '' OR c.slug = ?2) AND (?3 = '' OR i.id IN (SELECT item_id FROM item_tags WHERE tag = ?3)) AND (?4 = '' OR i.kind = ?4)"
+    if after is .Some(a) {
+        // The sort value goes back with the column's own type.
+        params.push(if filter.sort == .Title { text(a.key) } else { .Int(std.text.parse_i64(a.key)?) })
+        params.push(text(a.id))
+        where.push(" AND ($key, i.id) $beyond (?5, ?6)")
+    }
+    let limit = std.num.min(std.num.max(size, 1), 100)
+    let sql = "SELECT json_object(${item_fields()}), i.id, $key $FROM_ITEMS WHERE $where ORDER BY $key $direction, i.id $direction LIMIT ${limit + 1}"
+    let rows = bsqlite.Database.query_params(mut db, sql, params.view_of())?
+    let items = with_tags(mut db, rows, std.num.min(rows.len(), limit))?
+    let next: Option<After> = .None
+    if rows.len() > limit {
+        let last = limit - 1
+        let value = if filter.sort == .Title { column(rows, last, 2)? } else { "${number(rows, last, 2)}" }
+        next = .Some(After { key: value, id: column(rows, last, 1)? })
+    }
+    Listing { items, next }
+}
+
+/// Listed items by slug, at most 100 of them.
+pub fn api_items_by_slugs(mut db: bsqlite.Database, slugs: str, now_ms: i64) -> Vec<str> needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let params: Vec<bsqlite.OwnedVal> = [.Int(now_ms), text(slugs)]
+    let rows = bsqlite.Database.query_params(mut db, "SELECT json_object(${item_fields()}), i.id $FROM_ITEMS WHERE $READABLE AND $PUBLIC AND instr(',' || ?2 || ',', ',' || i.slug || ',') > 0 LIMIT 100", params.view_of())?
+    with_tags(mut db, rows, rows.len())?
+}
+
+/// Most read over the last `days`; newer items fill the places without reads.
+pub fn api_popular(mut db: bsqlite.Database, days: u64, limit: u64, now_ms: i64) -> Vec<str> needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let params: Vec<bsqlite.OwnedVal> = [.Int(now_ms), .Int(std.num.min(days, 90).to_i64())]
+    let sql = "SELECT json_object(${item_fields()}), i.id $FROM_ITEMS LEFT JOIN (SELECT content_item_id, sum(view_count) AS reads FROM content_view_daily WHERE view_date >= date(?1 / 1000, 'unixepoch', '-' || ?2 || ' days') GROUP BY content_item_id) w ON w.content_item_id = i.id WHERE $READABLE AND $PUBLIC ORDER BY coalesce(w.reads, 0) DESC, coalesce(s.favorite_count, 0) DESC, i.published_at DESC, i.id LIMIT ${std.num.min(std.num.max(limit, 1), 50)}"
+    let rows = bsqlite.Database.query_params(mut db, sql, params.view_of())?
+    with_tags(mut db, rows, rows.len())?
+}
+
+/// Items from other series that share tags, rarer tags counting for more, one
+/// per series, and never adult for an item that is not.
+pub fn api_similar(mut db: bsqlite.Database, item_id: str, limit: u64, now_ms: i64) -> Vec<str> needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let params: Vec<bsqlite.OwnedVal> = [.Int(now_ms), text(item_id)]
+    let sql = """
+        WITH source AS (SELECT collection_id, content_rating FROM content_items WHERE id = ?2),
+        scored AS (
+            SELECT t.item_id AS id, sum(1.0 / f.uses) AS score
+            FROM item_tags mine JOIN item_tags t ON t.tag = mine.tag
+            JOIN (SELECT tag, count(*) AS uses FROM item_tags GROUP BY tag) f ON f.tag = t.tag
+            WHERE mine.item_id = ?2 AND t.item_id <> ?2 GROUP BY t.item_id
+        ),
+        ranked AS (
+            SELECT i.id, scored.score, row_number() OVER (PARTITION BY i.collection_id ORDER BY scored.score DESC, i.published_at DESC) AS place
+            FROM scored JOIN content_items i ON i.id = scored.id JOIN collections c ON c.id = i.collection_id, source
+            WHERE $READABLE AND $PUBLIC AND i.collection_id <> source.collection_id AND (i.content_rating = 'safe' OR source.content_rating = 'adult')
+        )
+        SELECT json_object(${item_fields()}), i.id FROM ranked r JOIN content_items i ON i.id = r.id JOIN collections c ON c.id = i.collection_id
+        LEFT JOIN item_stats s ON s.item_id = i.id
+        WHERE r.place = 1 ORDER BY r.score DESC, i.published_at DESC LIMIT ${std.num.min(std.num.max(limit, 1), 50)}
+        """
+    let rows = bsqlite.Database.query_params(mut db, sql, params.view_of())?
+    with_tags(mut db, rows, rows.len())?
+}
+
+/// One readable item with its body and neighbours.
+pub fn api_item(mut db: bsqlite.Database, slug: str, now_ms: i64) -> Option<str> needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let .Some(item) = readable_item(mut db, slug, now_ms)? else { return .None }
+    let parts = series_parts(mut db, item.collection_id, now_ms)?
+    let previous = ""
+    let next = ""
+    for n in 0..parts.len() {
+        if parts[n].id != item.id { continue }
+        if n > 0 { previous = parts[n - 1].id.clone() }
+        if n + 1 < parts.len() { next = parts[n + 1].id.clone() }
+    }
+    let related = std.text.join(api_similar(mut db, item.id, 6, now_ms)?, ",")
+    let params: Vec<bsqlite.OwnedVal> = [text(item.id)]
+    let sql = "SELECT json_object(${item_fields()}, 'body', i.body, 'bodyFormat', i.body_format, 'pageCount', i.page_count, 'attributes', json(i.attributes), 'contentRating', i.content_rating, 'language', i.language, 'assets', json('[]')), i.id $FROM_ITEMS WHERE i.id = ?1"
+    let rows = bsqlite.Database.query_params(mut db, sql, params.view_of())?
+    let found = with_tags(mut db, rows, rows.len())?
+    if found.is_empty() { return .None }
+    let object = with_member(found[0], "prev", listed_item(mut db, previous)?)
+    let with_next = with_member(object, "next", listed_item(mut db, next)?)
+    .Some(with_member(with_next, "related", "[$related]"))
+}
+
+/// The list entry of one item by id, or `null` when there is none.
+priv fn listed_item(mut db: bsqlite.Database, id: str) -> str needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let params: Vec<bsqlite.OwnedVal> = [text(id)]
+    let rows = bsqlite.Database.query_params(mut db, "SELECT json_object(${item_fields()}), i.id $FROM_ITEMS WHERE i.id = ?1", params.view_of())?
+    let found = with_tags(mut db, rows, rows.len())?
+    if found.is_empty() { "null" } else { found[0].clone() }
+}
+
+priv fn collection_object() -> str {
+    "json_object('id', c.id, 'slug', c.slug, 'name', c.name, 'description', c.description, 'itemCount', count(i.id), 'status', c.status, 'kind', c.kind, 'latestPublishedAt', ${iso("max(i.published_at)")}, 'updatedAt', ${iso("c.updated_at")}, 'coverUrl', NULL, 'coverThumbUrl', NULL)"
+}
+
+priv const COUNTED: str = "FROM collections c LEFT JOIN content_items i ON i.collection_id = c.id AND i.deleted_at IS NULL AND i.status = 'published' AND i.published_at <= ?1 AND i.visibility = 'public'"
+
+/// The JSON of the collections in rows of `(object, id)`, each given its tags.
+priv fn with_collection_tags(mut db: bsqlite.Database, rows: bsqlite.RowSet, now_ms: i64) -> Vec<str> needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let params: Vec<bsqlite.OwnedVal> = [.Int(now_ms)]
+    let tags = grouped(bsqlite.Database.query_params(mut db, "SELECT DISTINCT x.collection_id, t.tag FROM item_tags t JOIN content_items x ON x.id = t.item_id WHERE x.deleted_at IS NULL AND x.status = 'published' AND x.published_at <= ?1 AND x.visibility = 'public' ORDER BY x.collection_id, t.tag", params.view_of())?)?
+    let out: Vec<str> = []
+    for row in 0..rows.len() {
+        let own: Vec<str> = tags.lookup(column(rows, row, 1)?) ?? []
+        out.push(with_member(column(rows, row, 0)?, "tags", std.json.encode(own)))
+    }
+    out
+}
+
+pub fn api_collections(mut db: bsqlite.Database, now_ms: i64) -> Vec<str> needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let params: Vec<bsqlite.OwnedVal> = [.Int(now_ms)]
+    let sql = "SELECT ${collection_object()}, c.id $COUNTED WHERE c.deleted_at IS NULL AND c.visibility = 'public' GROUP BY c.id ORDER BY max(i.published_at) DESC NULLS LAST, c.name LIMIT 1000"
+    let rows = bsqlite.Database.query_params(mut db, sql, params.view_of())?
+    with_collection_tags(mut db, rows, now_ms)?
+}
+
+/// A collection that is not private, with its opening items.
+pub fn api_collection(mut db: bsqlite.Database, slug: str, now_ms: i64) -> Option<str> needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed, std.Overflow } {
+    let params: Vec<bsqlite.OwnedVal> = [.Int(now_ms), text(slug)]
+    let sql = "SELECT ${collection_object()}, c.id $COUNTED WHERE c.deleted_at IS NULL AND c.visibility <> 'private' AND c.slug = ?2 GROUP BY c.id"
+    let rows = bsqlite.Database.query_params(mut db, sql, params.view_of())?
+    if rows.is_empty() { return .None }
+    let found = with_collection_tags(mut db, rows, now_ms)?
+    let opening = api_items(mut db, Filter { collection: slug.clone(), tag: "", kind: "", sort: .Reading }, .None, 20, now_ms)?
+    .Some(with_member(found[0], "items", "[${std.text.join(opening.items, ",")}]"))
+}
+
+pub fn api_tags(mut db: bsqlite.Database, kind: str, now_ms: i64) -> Vec<str> needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let params: Vec<bsqlite.OwnedVal> = [.Int(now_ms), text(kind)]
+    let sql = "SELECT json_object('tag', t.tag, 'count', count(*), 'updatedAt', ${iso("max(i.updated_at)")}, 'description', max(m.description)) FROM item_tags t JOIN content_items i ON i.id = t.item_id JOIN collections c ON c.id = i.collection_id LEFT JOIN tag_metadata m ON m.tag = t.tag WHERE $READABLE AND $PUBLIC AND (?2 = '' OR i.kind = ?2) GROUP BY t.tag ORDER BY count(*) DESC, t.tag LIMIT 2000"
+    let rows = bsqlite.Database.query_params(mut db, sql, params.view_of())?
+    let out: Vec<str> = []
+    for row in 0..rows.len() { out.push(column(rows, row, 0)?) }
+    out
+}
+
+pub fn api_tag_aliases(mut db: bsqlite.Database) -> str needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let rows = bsqlite.Database.query_params(mut db, "SELECT alias, target FROM tag_aliases ORDER BY alias", [])?
+    let out: Vec<str> = []
+    for row in 0..rows.len() { out.push("${std.json.encode(column(rows, row, 0)?)}:${std.json.encode(column(rows, row, 1)?)}") }
+    "{${std.text.join(out, ",")}}"
+}
+
+pub fn api_stats(mut db: bsqlite.Database, now_ms: i64) -> str needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let params: Vec<bsqlite.OwnedVal> = [.Int(now_ms)]
+    let sql = "SELECT json_object('totalChapters', count(*) FILTER (WHERE i.kind = 'text'), 'totalSeries', count(DISTINCT c.id), 'totalTags', (SELECT count(DISTINCT t.tag) FROM item_tags t JOIN content_items i ON i.id = t.item_id JOIN collections c ON c.id = i.collection_id WHERE $READABLE AND $PUBLIC), 'totalItems', count(*), 'totalCollections', count(DISTINCT c.id)) $FROM_ITEMS WHERE $READABLE AND $PUBLIC"
+    let rows = bsqlite.Database.query_params(mut db, sql, params.view_of())?
+    column(rows, 0, 0)?
+}
