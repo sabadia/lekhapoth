@@ -12,12 +12,13 @@ trap '[ -z "$pid" ] || kill "$pid" 2>/dev/null || true; [ -z "$worker" ] || kill
 
 "$bin" tenant add "$data" one adult one.localhost "One"
 "$bin" tenant add "$data" two general two.localhost "Two" en
-"$bin" serve "$data" "$port" &
-pid=$!
-
 get() { curl -s --max-time 5 -H "Host: $1" "http://127.0.0.1:$port$2"; }
 code() { curl -s --max-time 5 -o /dev/null -w '%{http_code}' -H "Host: $1" "http://127.0.0.1:$port$2"; }
 fail() { echo "smoke: $1" >&2; exit 1; }
+
+printf 'a synthetic console password\n' | "$bin" superadmin "$data" root@example.com >/dev/null || fail "no super-admin"
+LEKHAPOTH_CONSOLE_HOST=console.localhost "$bin" serve "$data" "$port" &
+pid=$!
 
 i=0
 until [ "$(code one.localhost /healthz)" = 200 ]; do
@@ -55,4 +56,9 @@ grep -q '"level":"info"' "$data/logs/worker.log" || fail "the worker's job faile
 printf '# Synthetic terms\n' >"$data/terms.md"
 "$bin" tenant page "$data" one terms en "$data/terms.md" >/dev/null || fail "a page could not be written"
 case $(get one.localhost /en/terms) in *"Synthetic terms"*) ;; *) fail "the written page is not served" ;; esac
+[ "$(get console.localhost /healthz)" = "ok console" ] || fail "the console does not answer on its host"
+[ "$(code console.localhost /en/signin)" = 200 ] || fail "the console has no sign-in page"
+[ "$(code console.localhost /en/series)" = 302 ] || fail "the console serves a reader page"
+[ "$(code one.localhost /en/accounts)" = 404 ] || fail "a tenant serves the console"
+[ "$(curl -s --max-time 10 -o /dev/null -w '%{http_code}' -H "Host: console.localhost" -H "Origin: http://console.localhost" -d 'email=root%40example.com&password=a+synthetic+console+password' "http://127.0.0.1:$port/en/signin")" = 303 ] || fail "the super-admin cannot sign in"
 echo "smoke: ok"

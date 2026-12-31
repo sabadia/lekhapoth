@@ -1,0 +1,190 @@
+namespace lekhapoth.web
+
+priv const CONSOLE: str = "console.example"
+priv const SECRET: str = "a+long+console+password"
+
+priv fn console_app(dir: str) -> App needs { std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { bsqlite.Error, std.os.Errno, std.sys.IoError, std.Malformed, lekhapoth.store.SchemaTooNew, ratelimit.Error } {
+    let limiter = api_limiter()?
+    let registry = lekhapoth.tenant.Registry.open(dir)?
+    let log = lekhapoth.observe.Log.new("$dir/logs", 1)
+    App.new(move registry, move log, [], move limiter, CONSOLE)
+}
+
+/// Each form from another caller, so the rate limit stays out of the way.
+priv fn posted_to_console(app: std.sync.Shared<std.sync.Mutex<App>>, path: str, body: str, cookie: str, client: str = "203.0.113.20") -> Answer needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } {
+    console_submit(app, Submission { host: CONSOLE, path: path.clone(), body: body.clone(), cookie: cookie.clone(), origin: "https://$CONSOLE", client: client.clone() })
+}
+
+priv fn seen(app: std.sync.Shared<std.sync.Mutex<App>>, host: str, path: str, cookie: str = "") -> u16 needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } {
+    std.sync.Shared.with_mutex(app, { mut a => respond(mut a, host, path, "", "", cookie).response.status })
+}
+
+priv fn kept_cookie(response: http.Response) -> str {
+    let set = (http.Response.header(response, "set-cookie") ?? "").clone()
+    let first = set.split(";")
+    first[0].clone()
+}
+
+priv fn add_superadmin(dir: str) needs { std.sys.Fs, std.sys.Random } fails { bsqlite.Error, lekhapoth.store.Refused, std.os.Errno, std.sys.IoError, std.Malformed, lekhapoth.store.SchemaTooNew } {
+    let control = lekhapoth.tenant.open_control(dir)?
+    defer bsqlite.Database.close(move control)
+    let hash = lekhapoth.domain.hash_password(SECRET.replace("+", " "), std.sys.Random.bytes(16)?.view_of()) ?? ""
+    lekhapoth.store.save_superadmin(mut control, "root", "root@example.com", hash, 1)?
+    lekhapoth.store.create_tenant(mut control, org("first", "First"), "first.example", 1)?
+}
+
+priv fn sign_in_console(app: std.sync.Shared<std.sync.Mutex<App>>) -> str needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } {
+    let answered = posted_to_console(app, "/en/signin", "email=root%40example.com&password=$SECRET", "")
+    kept_cookie(answered.response)
+}
+
+test "the console is on its own host, a tenant host never serves it, and it serves no tenant" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("console")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        add_superadmin(dir.path())?
+        let shared = std.sync.Shared.new_mutex<App>(console_app(dir.path())?)
+        defer std.sync.Shared.release_mutex_with(move shared, { move a => App.close(move a) })
+
+        assert seen(shared, CONSOLE, "/healthz") == 200
+        assert seen(shared, CONSOLE, "/en") == 302
+        assert seen(shared, CONSOLE, "/en/series") == 302
+        assert posted_to_console(shared, "/en/signin", "email=root%40example.com&password=wrong+password+here", "").response.status == 401
+        let cookie = sign_in_console(shared)
+        assert cookie.starts_with("csid=")
+        for path in ["/en", "/bn/accounts", "/en/health", "/en/tenants/first"] {
+            assert seen(shared, CONSOLE, path, cookie) == 200
+        }
+        // No reader page, feed or API of any tenant here.
+        for path in ["/en/series", "/en/search", "/sitemap.xml", "/api/v1/tags", "/en/admin"] {
+            assert seen(shared, CONSOLE, path, cookie) == 404
+        }
+        // On a tenant's host the console's pages do not exist, signed in or not.
+        for path in ["/en/accounts", "/en/health", "/en/tenants/first"] {
+            assert seen(shared, "first.example", path, cookie) == 404
+        }
+        assert seen(shared, "other.example", "/en/health", cookie) == 404
+        assert posted_to_console(shared, "/en/tenants", "id=x", "").response.status == 303
+        let foreign = Submission { host: CONSOLE, path: "/en/tenants/first", body: "action=suspend", cookie: cookie.clone(), origin: "https://first.example", client: "" }
+        assert console_submit(shared, foreign).response.status == 403
+        assert seen(shared, "first.example", "/healthz") == 200
+
+        assert posted_to_console(shared, "/en/signout", "", cookie).response.status == 303
+        assert seen(shared, CONSOLE, "/en", cookie) == 302
+    }
+}
+
+test "tenants: create, hostnames, rating, suspension, quota and the first owner" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("console")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        add_superadmin(dir.path())?
+        let shared = std.sync.Shared.new_mutex<App>(console_app(dir.path())?)
+        defer std.sync.Shared.release_mutex_with(move shared, { move a => App.close(move a) })
+        let cookie = sign_in_console(shared)
+
+        let made = "id=second&name=Second&hostname=second.example&rating=adult&language=en"
+        assert posted_to_console(shared, "/en/tenants", made, cookie).response.status == 303
+        assert seen(shared, "second.example", "/healthz") == 200
+        assert posted_to_console(shared, "/en/tenants", made, cookie).response.status == 400
+        // The console's own name can be no tenant's.
+        assert posted_to_console(shared, "/en/tenants", "id=third&name=T&hostname=$CONSOLE&rating=adult&language=en", cookie).response.status == 400
+        assert posted_to_console(shared, "/en/tenants/second", "action=host-add&hostname=$CONSOLE", cookie).response.status == 400
+
+        assert posted_to_console(shared, "/en/tenants/second", "action=host-remove&hostname=second.example", cookie).response.status == 400
+        assert posted_to_console(shared, "/en/tenants/second", "action=host-add&hostname=www.second.example", cookie).response.status == 303
+        assert posted_to_console(shared, "/en/tenants/second", "action=host-remove&hostname=second.example", cookie).response.status == 303
+        assert seen(shared, "second.example", "/healthz") == 404
+        assert seen(shared, "www.second.example", "/healthz") == 200
+
+        let site = lekhapoth.tenant.open_site(dir.path(), "second")?
+        defer bsqlite.Database.close(move site)
+        let adult = lekhapoth.store.Collection { id: "c1", name: "Synthetic", slug: "synthetic", description: "", visibility: "public", adult: true, language: "bn" }
+        lekhapoth.store.save_collection(mut site, .Adult, adult, 1)?
+        assert posted_to_console(shared, "/en/tenants/second", "action=rating&rating=general", cookie).response.status == 400
+        assert posted_to_console(shared, "/en/tenants/first", "action=rating&rating=adult", cookie).response.status == 303
+        assert posted_to_console(shared, "/en/tenants/first", "action=rating&rating=general", cookie).response.status == 303
+
+        assert posted_to_console(shared, "/en/tenants/second", "action=suspend", cookie).response.status == 303
+        assert seen(shared, "www.second.example", "/healthz") == 503
+        assert posted_to_console(shared, "/en/tenants/second", "action=activate", cookie).response.status == 303
+        assert seen(shared, "www.second.example", "/healthz") == 200
+
+        assert posted_to_console(shared, "/en/tenants/second", "action=quota&mib=abc", cookie).response.status == 400
+        assert posted_to_console(shared, "/en/tenants/second", "action=quota&mib=5", cookie).response.status == 303
+
+        let owner = "action=owner&email=boss%40example.com&name=Boss&password=a+long+owner+password"
+        assert posted_to_console(shared, "/en/tenants/second", "action=owner&email=boss%40example.com", cookie).response.status == 400
+        assert posted_to_console(shared, "/en/tenants/second", owner, cookie).response.status == 303
+        assert lekhapoth.store.owner_emails(mut site)? == ["boss@example.com"]
+        assert submit(shared, form("www.second.example", "/en/signin", "email=boss%40example.com&password=a+long+owner+password")).response.status == 303
+        assert posted_to_console(shared, "/en/tenants/nothing", "action=suspend", cookie).response.status == 404
+    }
+}
+
+test "multi-tenant accounts: an existing local user is linked only on purpose, and removal signs out" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("console")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        add_superadmin(dir.path())?
+        let shared = std.sync.Shared.new_mutex<App>(console_app(dir.path())?)
+        defer std.sync.Shared.release_mutex_with(move shared, { move a => App.close(move a) })
+        let cookie = sign_in_console(shared)
+
+        let local = submit(shared, form("first.example", "/en/signup", "name=Reader&email=reader%40example.com&password=the+local+password"))
+        let before = kept_cookie(local.response)
+        assert account_page(shared, "first.example", before) == 200
+
+        let made = posted_to_console(shared, "/en/accounts", "email=reader%40example.com&name=Shared&password=the+shared+password", cookie)
+        assert made.response.status == 303
+        let account = (http.Response.header(made.response, "location") ?? "").clone().replace("/en/accounts/", "")
+        assert posted_to_console(shared, "/en/accounts", "email=reader%40example.com&name=Again&password=the+shared+password", cookie).response.status == 400
+
+        let grant = "action=grant&tenant=first"
+        assert posted_to_console(shared, "/en/accounts/$account", grant, cookie).response.status == 400
+        // Refused means unchanged.
+        assert account_page(shared, "first.example", before) == 200
+        assert posted_to_console(shared, "/en/accounts/$account", "$grant&link=on", cookie).response.status == 303
+        assert account_page(shared, "first.example", before) == 302
+        assert submit(shared, form("first.example", "/en/signin", "email=reader%40example.com&password=the+local+password")).response.status == 401
+        let shared_in = submit(shared, form("first.example", "/en/signin", "email=reader%40example.com&password=the+shared+password"))
+        assert shared_in.response.status == 303
+        let after = kept_cookie(shared_in.response)
+        assert account_page(shared, "first.example", after) == 200
+        // A multi-tenant account is not a console account.
+        assert posted_to_console(shared, "/en/signin", "email=reader%40example.com&password=the+shared+password", "", "203.0.113.21").response.status == 401
+
+        assert posted_to_console(shared, "/en/accounts/$account", "action=revoke&tenant=first", cookie).response.status == 303
+        assert account_page(shared, "first.example", after) == 302
+        assert submit(shared, form("first.example", "/en/signin", "email=reader%40example.com&password=the+shared+password")).response.status == 401
+        assert posted_to_console(shared, "/en/accounts/$account", grant, cookie).response.status == 303
+        assert submit(shared, form("first.example", "/en/signin", "email=reader%40example.com&password=the+shared+password")).response.status == 303
+
+        assert posted_to_console(shared, "/en/accounts/$account", "action=suspend", cookie).response.status == 303
+        assert submit(shared, form("first.example", "/en/signin", "email=reader%40example.com&password=the+shared+password")).response.status == 401
+        assert posted_to_console(shared, "/en/accounts/root", "action=suspend", cookie).response.status == 400
+        assert seen(shared, CONSOLE, "/en", cookie) == 200
+    }
+}
+
+test "a console hostname that a tenant also has serves neither" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("console")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        add_superadmin(dir.path())?
+        let control = lekhapoth.tenant.open_control(dir.path())?
+        defer bsqlite.Database.close(move control)
+        lekhapoth.store.add_host(mut control, CONSOLE, "first")?
+        let shared = std.sync.Shared.new_mutex<App>(console_app(dir.path())?)
+        defer std.sync.Shared.release_mutex_with(move shared, { move a => App.close(move a) })
+        assert seen(shared, CONSOLE, "/healthz") == 503
+        assert seen(shared, CONSOLE, "/en/signin") == 503
+        assert seen(shared, "first.example", "/healthz") == 200
+    }
+}
+
+test "every choice on a console form is a real list" {
+    let content = tenants_content(.En, [], "")
+    assert content.contains("<select name=\"rating\"><option value=\"adult\" selected=\"selected\">")
+    assert content.contains("<select name=\"language\">")
+}

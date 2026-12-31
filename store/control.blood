@@ -51,6 +51,15 @@ pub fn control_migrations() -> Vec<str> {
         ) STRICT;
         CREATE INDEX jobs_due ON jobs(status, run_at)
         """,
+        """
+        CREATE TABLE console_sessions (
+            token_hash TEXT PRIMARY KEY,
+            account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+            issued_at INTEGER NOT NULL,
+            expires_at INTEGER NOT NULL
+        ) STRICT;
+        CREATE INDEX console_sessions_account ON console_sessions(account_id)
+        """,
     ]
 }
 

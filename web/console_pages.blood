@@ -1,0 +1,344 @@
+namespace lekhapoth.web
+
+// The console's pages, in both languages. `c` takes the two together, so a
+// string cannot be written in one only.
+
+priv fn c(lang: lekhapoth.i18n.Lang, bn: str, en: str) -> str {
+    match lang {
+        .Bn => bn.clone()
+        .En => en.clone()
+    }
+}
+
+priv fn tenants_title(lang: lekhapoth.i18n.Lang) -> str { c(lang, "সাইটসমূহ", "Tenants") }
+priv fn accounts_title(lang: lekhapoth.i18n.Lang) -> str { c(lang, "বহু-সাইট অ্যাকাউন্ট", "Accounts") }
+priv fn health_title(lang: lekhapoth.i18n.Lang) -> str { c(lang, "অবস্থা", "Health") }
+
+priv fn console_name(lang: lekhapoth.i18n.Lang) -> str { c(lang, "প্ল্যাটফর্ম কনসোল", "Platform console") }
+
+/// A whole console document around `content`.
+pub fn console_layout(lang: lekhapoth.i18n.Lang, signed_in: bool, path: str, title: str, content: str) -> str {
+    let code = lekhapoth.i18n.Lang.code(lang)
+    let other = lekhapoth.i18n.Lang.other(lang)
+    let other_code = lekhapoth.i18n.Lang.code(other)
+    let b = html.Buffer.new()
+    b.doctype()
+    b.open("html", [("lang", code.clone())])
+    b.open("head", [])
+    b.void_element("meta", [("charset", "utf-8")])
+    b.void_element("meta", [("name", "viewport"), ("content", "width=device-width, initial-scale=1")])
+    b.void_element("meta", [("name", "robots"), ("content", "noindex")])
+    b.element("title", [], "$title · ${console_name(lang)}")
+    b.void_element("link", [("rel", "stylesheet"), ("href", "/assets/style.css?v=${lekhapoth.VERSION}")])
+    b.close("head")
+    b.open("body", [])
+    b.element("a", [("class", "skip"), ("href", "#main")], lekhapoth.i18n.tr(lang, .SkipToContent))
+    b.open("header", [("class", "bar")])
+    b.element("a", [("class", "brand"), ("href", "/$code")], console_name(lang))
+    b.open("nav", [])
+    if signed_in {
+        anchor(mut b, "/$code", "", tenants_title(lang))
+        anchor(mut b, "/$code/accounts", "", accounts_title(lang))
+        anchor(mut b, "/$code/health", "", health_title(lang))
+    }
+    b.element("a", [("href", "/$other_code$path"), ("lang", other_code.clone()), ("hreflang", other_code.clone())], lekhapoth.i18n.Lang.name(other))
+    if signed_in {
+        b.open("form", [("method", "post"), ("action", "/$code/signout")])
+        b.element("button", [("class", "button"), ("type", "submit")], lekhapoth.i18n.tr(lang, .SignOut))
+        b.close("form")
+    }
+    b.close("nav")
+    b.close("header")
+    b.open("main", [("id", "main")])
+    b.raw_trusted(content)
+    b.close("main")
+    b.close("body")
+    b.close("html")
+    b.to_str()
+}
+
+priv fn warn(mut b: html.Buffer, problem: str) {
+    if !problem.is_empty() { b.element("p", [("class", "problem"), ("role", "alert")], problem) }
+}
+
+priv fn hidden(mut b: html.Buffer, name: str, value: str) {
+    b.void_element("input", [("type", "hidden"), ("name", name.clone()), ("value", value.clone())])
+}
+
+priv fn submit_button(mut b: html.Buffer, class: str, label: str) {
+    b.element("button", [("class", class.clone()), ("type", "submit")], label)
+}
+
+/// A button that posts `action` and, when named, one more value.
+priv fn action_button(mut b: html.Buffer, path: str, action: str, name: str, value: str, label: str) {
+    b.open("form", [("class", "inline"), ("method", "post"), ("action", path.clone())])
+    hidden(mut b, "action", action)
+    if !name.is_empty() { hidden(mut b, name, value) }
+    submit_button(mut b, "button", label)
+    b.close("form")
+}
+
+/// A labelled list of `(value, label)`. `select` can only be written scoped.
+priv fn picker(mut b: html.Buffer, label: str, name: str, options: Vec<(str, str)>, chosen: str) {
+    b.open("label", [])
+    b.text(label)
+    b.element_with("select", { t => t.attr("name", name) }) { inner =>
+        for (value, shown_as) in options {
+            let attributes: Vec<(str, str)> = [("value", value.clone())]
+            if value == chosen { attributes.push(("selected", "selected")) }
+            inner.element("option", attributes, shown_as)
+        }
+    }
+    b.close("label")
+}
+
+priv fn rating_name(lang: lekhapoth.i18n.Lang, rating: lekhapoth.domain.Rating) -> str {
+    match rating {
+        .Adult => c(lang, "প্রাপ্তবয়স্ক (১৮+)", "Adult (18+)")
+        .General => c(lang, "সাধারণ", "General")
+    }
+}
+
+priv fn rating_field(mut b: html.Buffer, lang: lekhapoth.i18n.Lang, held: lekhapoth.domain.Rating) {
+    let options: Vec<(str, str)> = [("adult", rating_name(lang, .Adult)), ("general", rating_name(lang, .General))]
+    picker(mut b, c(lang, "বিষয়বস্তুর ধরন", "Rating"), "rating", options, lekhapoth.domain.Rating.code(held))
+}
+
+priv fn state_name(lang: lekhapoth.i18n.Lang, suspended: bool) -> str {
+    if suspended { lekhapoth.i18n.tr(lang, .Suspended) } else { c(lang, "চালু", "Active") }
+}
+
+priv fn password_rule(lang: lekhapoth.i18n.Lang) -> str {
+    c(lang, "পাসওয়ার্ড অন্তত ১২ অক্ষরের হতে হবে।", "A password needs at least 12 characters.")
+}
+
+pub fn outcome_message(lang: lekhapoth.i18n.Lang, outcome: lekhapoth.tenant.Outcome) -> str {
+    match outcome {
+        .Done => ""
+        .BadInput => c(lang, "তথ্য ঠিক নেই। ${password_rule(lang)}", "A value is not right. ${password_rule(lang)}")
+        .Unknown => c(lang, "যা খুঁজছেন তা নেই।", "There is no such thing.")
+        .Taken => c(lang, "নাম, ঠিকানা বা হোস্টনেমটি আগেই ব্যবহার হচ্ছে।", "That id, address or hostname is already in use.")
+        .LocalEmail => c(lang, "এই সাইটে ওই ইমেইলের একজন স্থানীয় ব্যবহারকারী আছেন। দুটি যুক্ত করতে চাইলে “যুক্ত করুন” বেছে নিন।", "That tenant already has a local user with this email. Tick “link” to join the two.")
+        .AdultContent => c(lang, "প্রাপ্তবয়স্ক লেখা বা সিরিজ থাকা অবস্থায় সাইটকে সাধারণ করা যাবে না।", "A tenant with adult items or series cannot be made general.")
+        .LastHost => c(lang, "শেষ হোস্টনেমটি সরানো যাবে না। সাইট বন্ধ করতে স্থগিত করুন।", "The last hostname cannot be removed. Suspend the tenant to take it offline.")
+        .Unavailable => c(lang, "সাইটের ডাটাবেস খোলা যায়নি।", "The tenant's database could not be opened.")
+    }
+}
+
+pub fn console_sign_in_content(lang: lekhapoth.i18n.Lang, email: str, problem: str) -> str {
+    let b = html.Buffer.new()
+    b.element("h1", [], lekhapoth.i18n.tr(lang, .SignIn))
+    warn(mut b, problem)
+    b.open("form", [("class", "account"), ("method", "post"), ("action", "${base(lang)}/signin")])
+    labelled_input(mut b, lekhapoth.i18n.tr(lang, .Email), "email", "email", email, "username")
+    labelled_input(mut b, lekhapoth.i18n.tr(lang, .Password), "password", "password", "", "current-password")
+    submit_button(mut b, "button primary", lekhapoth.i18n.tr(lang, .SignIn))
+    b.close("form")
+    b.to_str()
+}
+
+pub fn tenants_content(lang: lekhapoth.i18n.Lang, views: Vec<lekhapoth.tenant.TenantView>, problem: str) -> str {
+    let b = html.Buffer.new()
+    b.element("h1", [], tenants_title(lang))
+    warn(mut b, problem)
+    b.open("ul", [("class", "cards")])
+    for i in 0..views.len() {
+        b.open("li", [])
+        b.open("h3", [])
+        anchor(mut b, "${base(lang)}/tenants/${views[i].tenant.id}", "", views[i].tenant.name)
+        b.close("h3")
+        b.element("p", [("class", "meta")], "${views[i].tenant.id} · ${rating_name(lang, views[i].tenant.rating)} · ${state_name(lang, views[i].tenant.suspended)}")
+        b.element("p", [("class", "meta")], std.text.join(views[i].hosts.clone(), ", "))
+        b.close("li")
+    }
+    b.close("ul")
+    b.element("h2", [], c(lang, "নতুন সাইট", "New tenant"))
+    b.open("form", [("class", "account"), ("method", "post"), ("action", "${base(lang)}/tenants")])
+    labelled_input(mut b, c(lang, "আইডি (ছোট হাতের ইংরেজি, সংখ্যা, হাইফেন)", "Id (lowercase letters, digits, hyphens)"), "text", "id", "", "off")
+    labelled_input(mut b, c(lang, "নাম", "Name"), "text", "name", "", "off")
+    labelled_input(mut b, c(lang, "হোস্টনেম", "Hostname"), "text", "hostname", "", "off")
+    rating_field(mut b, lang, .Adult)
+    let languages: Vec<(str, str)> = [("bn", "বাংলা"), ("en", "English")]
+    picker(mut b, c(lang, "প্রধান ভাষা", "Default language"), "language", languages, "bn")
+    submit_button(mut b, "button primary", c(lang, "সাইট তৈরি করুন", "Create tenant"))
+    b.close("form")
+    b.to_str()
+}
+
+pub fn tenant_content(lang: lekhapoth.i18n.Lang, view: lekhapoth.tenant.TenantView, problem: str) -> str {
+    let b = html.Buffer.new()
+    let path = "${base(lang)}/tenants/${view.tenant.id}"
+    b.element("h1", [], view.tenant.name)
+    b.element("p", [("class", "meta")], "${view.tenant.id} · ${rating_name(lang, view.tenant.rating)} · ${state_name(lang, view.tenant.suspended)}")
+    warn(mut b, problem)
+    if !view.open { warn(mut b, outcome_message(lang, .Unavailable)) }
+    b.open("p", [])
+    if view.tenant.suspended {
+        action_button(mut b, path, "activate", "", "", lekhapoth.i18n.tr(lang, .Activate))
+    } else {
+        action_button(mut b, path, "suspend", "", "", lekhapoth.i18n.tr(lang, .Suspend))
+    }
+    b.close("p")
+
+    b.element("h2", [], c(lang, "হোস্টনেম", "Hostnames"))
+    for host in view.hosts {
+        b.open("div", [("class", "person")])
+        b.element("p", [], host)
+        if view.hosts.len() > 1 { action_button(mut b, path, "host-remove", "hostname", host, lekhapoth.i18n.tr(lang, .Remove)) }
+        b.close("div")
+    }
+    b.open("form", [("class", "account"), ("method", "post"), ("action", path.clone())])
+    hidden(mut b, "action", "host-add")
+    labelled_input(mut b, c(lang, "নতুন হোস্টনেম", "Another hostname"), "text", "hostname", "", "off")
+    submit_button(mut b, "button", c(lang, "যোগ করুন", "Add"))
+    b.close("form")
+
+    b.element("h2", [], c(lang, "বিষয়বস্তুর ধরন", "Rating"))
+    b.open("form", [("class", "account"), ("method", "post"), ("action", path.clone())])
+    hidden(mut b, "action", "rating")
+    rating_field(mut b, lang, view.tenant.rating)
+    submit_button(mut b, "button", lekhapoth.i18n.tr(lang, .Save))
+    b.close("form")
+
+    b.element("h2", [], c(lang, "জায়গার সীমা", "Storage quota"))
+    b.open("form", [("class", "account"), ("method", "post"), ("action", path.clone())])
+    hidden(mut b, "action", "quota")
+    labelled_input(mut b, c(lang, "মেবিবাইট (০ মানে সীমা নেই)", "MiB (0 means no limit)"), "number", "mib", "${view.tenant.quota_bytes / 1_048_576}", "off")
+    submit_button(mut b, "button", lekhapoth.i18n.tr(lang, .Save))
+    b.close("form")
+
+    b.element("h2", [], c(lang, "মালিক", "Owners"))
+    if view.owners.is_empty() { b.element("p", [("class", "meta")], c(lang, "এখনো কোনো মালিক নেই।", "No owner yet.")) }
+    for email in view.owners { b.element("p", [("class", "person")], email) }
+    b.element("p", [("class", "meta")], c(lang, "ঠিকানাটি সাইটে নিবন্ধিত থাকলে নাম ও পাসওয়ার্ড লাগবে না।", "If the address is already registered on the tenant, the name and password are not needed."))
+    b.open("form", [("class", "account"), ("method", "post"), ("action", path.clone())])
+    hidden(mut b, "action", "owner")
+    labelled_input(mut b, lekhapoth.i18n.tr(lang, .Email), "email", "email", "", "off")
+    b.open("label", [])
+    b.text(c(lang, "নাম", "Name"))
+    b.void_element("input", [("type", "text"), ("name", "name"), ("autocomplete", "off")])
+    b.close("label")
+    b.open("label", [])
+    b.text(lekhapoth.i18n.tr(lang, .Password))
+    b.void_element("input", [("type", "password"), ("name", "password"), ("autocomplete", "new-password")])
+    b.close("label")
+    submit_button(mut b, "button", c(lang, "মালিক করুন", "Make owner"))
+    b.close("form")
+    b.to_str()
+}
+
+pub fn accounts_content(lang: lekhapoth.i18n.Lang, views: Vec<lekhapoth.tenant.AccountView>, problem: str) -> str {
+    let b = html.Buffer.new()
+    b.element("h1", [], accounts_title(lang))
+    warn(mut b, problem)
+    b.open("ul", [("class", "cards")])
+    for i in 0..views.len() {
+        b.open("li", [])
+        b.open("h3", [])
+        anchor(mut b, "${base(lang)}/accounts/${encoded(views[i].account.id)}", "", views[i].account.email)
+        b.close("h3")
+        let role = if views[i].account.superadmin { c(lang, " · সুপার-অ্যাডমিন", " · super-admin") } else { "" }
+        b.element("p", [("class", "meta")], "${views[i].account.display_name} · ${state_name(lang, !views[i].account.active)}$role")
+        b.element("p", [("class", "meta")], std.text.join(views[i].tenants.clone(), ", "))
+        b.close("li")
+    }
+    b.close("ul")
+    b.element("h2", [], c(lang, "নতুন অ্যাকাউন্ট", "New account"))
+    b.open("form", [("class", "account"), ("method", "post"), ("action", "${base(lang)}/accounts")])
+    labelled_input(mut b, lekhapoth.i18n.tr(lang, .Email), "email", "email", "", "off")
+    labelled_input(mut b, c(lang, "নাম", "Name"), "text", "name", "", "off")
+    labelled_input(mut b, lekhapoth.i18n.tr(lang, .Password), "password", "password", "", "new-password")
+    b.element("p", [("class", "meta")], password_rule(lang))
+    submit_button(mut b, "button primary", c(lang, "অ্যাকাউন্ট তৈরি করুন", "Create account"))
+    b.close("form")
+    b.to_str()
+}
+
+/// Whether the account spans an adult and a general tenant.
+priv fn mixes_ratings(held: Vec<str>, tenants: Vec<lekhapoth.store.TenantRow>) -> bool {
+    let adult = false
+    let general = false
+    for tenant in tenants {
+        if !held.contains(tenant.id.clone()) { continue }
+        if tenant.rating == .Adult { adult = true } else { general = true }
+    }
+    adult && general
+}
+
+pub fn account_detail_content(lang: lekhapoth.i18n.Lang, view: lekhapoth.tenant.AccountView, tenants: Vec<lekhapoth.store.TenantRow>, problem: str) -> str {
+    let b = html.Buffer.new()
+    let path = "${base(lang)}/accounts/${encoded(view.account.id)}"
+    b.element("h1", [], view.account.email)
+    b.element("p", [("class", "meta")], "${view.account.display_name} · ${state_name(lang, !view.account.active)}")
+    warn(mut b, problem)
+    if mixes_ratings(view.tenants, tenants) {
+        warn(mut b, c(lang, "সতর্কতা: এই অ্যাকাউন্ট একটি প্রাপ্তবয়স্ক ও একটি সাধারণ সাইটকে যুক্ত করছে।", "Warning: this account links an adult tenant and a general one."))
+    }
+
+    b.element("h2", [], tenants_title(lang))
+    if view.tenants.is_empty() { b.element("p", [("class", "meta")], c(lang, "কোনো সাইটে প্রবেশাধিকার নেই।", "No tenant yet.")) }
+    for id in view.tenants {
+        b.open("div", [("class", "person")])
+        b.element("p", [], id)
+        action_button(mut b, path, "revoke", "tenant", id, lekhapoth.i18n.tr(lang, .Remove))
+        b.close("div")
+    }
+    let open: Vec<(str, str)> = []
+    for tenant in tenants {
+        if view.tenants.contains(tenant.id.clone()) { continue }
+        open.push((tenant.id.clone(), "${tenant.name} · ${rating_name(lang, tenant.rating)}"))
+    }
+    if !open.is_empty() {
+        b.open("form", [("class", "account"), ("method", "post"), ("action", path.clone())])
+        hidden(mut b, "action", "grant")
+        picker(mut b, c(lang, "সাইট", "Tenant"), "tenant", open, "")
+        b.open("label", [("class", "tick")])
+        b.void_element("input", [("type", "checkbox"), ("name", "link"), ("value", "on")])
+        b.text(c(lang, "একই ইমেইলের স্থানীয় ব্যবহারকারীকে যুক্ত করুন", "Link a local user with the same email"))
+        b.close("label")
+        submit_button(mut b, "button", c(lang, "প্রবেশাধিকার দিন", "Grant access"))
+        b.close("form")
+    }
+
+    b.element("h2", [], c(lang, "নতুন পাসওয়ার্ড", "New password"))
+    b.open("form", [("class", "account"), ("method", "post"), ("action", path.clone())])
+    hidden(mut b, "action", "password")
+    labelled_input(mut b, lekhapoth.i18n.tr(lang, .NewPassword), "password", "password", "", "new-password")
+    b.element("p", [("class", "meta")], password_rule(lang))
+    submit_button(mut b, "button", lekhapoth.i18n.tr(lang, .Save))
+    b.close("form")
+
+    if !view.account.superadmin {
+        b.open("p", [])
+        if view.account.active {
+            action_button(mut b, path, "suspend", "", "", lekhapoth.i18n.tr(lang, .Suspend))
+        } else {
+            action_button(mut b, path, "activate", "", "", lekhapoth.i18n.tr(lang, .Activate))
+        }
+        b.close("p")
+    }
+    b.to_str()
+}
+
+pub fn health_content(lang: lekhapoth.i18n.Lang, health: lekhapoth.tenant.HealthView) -> str {
+    let b = html.Buffer.new()
+    b.element("h1", [], health_title(lang))
+    b.element("p", [("class", "meta")], "lekhapoth ${lekhapoth.VERSION}")
+    b.element("h2", [], tenants_title(lang))
+    b.open("ul", [("class", "cards")])
+    for i in 0..health.tenants.len() {
+        b.open("li", [])
+        b.element("h3", [], health.tenants[i].tenant.name)
+        let database = if health.tenants[i].open { c(lang, "ডাটাবেস ঠিক আছে", "database ok") } else { c(lang, "ডাটাবেস খোলা যায়নি", "database unavailable") }
+        b.element("p", [("class", "meta")], "${state_name(lang, health.tenants[i].tenant.suspended)} · $database")
+        b.element("p", [("class", "meta")], "${c(lang, "পাঠক", "Users")}: ${lekhapoth.i18n.number(lang, health.tenants[i].readers)} · ${c(lang, "লেখা", "Items")}: ${lekhapoth.i18n.number(lang, health.tenants[i].items)}")
+        b.close("li")
+    }
+    b.close("ul")
+    b.element("h2", [], c(lang, "কাজের সারি", "Job queue"))
+    b.element("p", [], "${c(lang, "অপেক্ষায়", "Queued")}: ${lekhapoth.i18n.number(lang, health.jobs.queued)} · ${c(lang, "চলছে", "Running")}: ${lekhapoth.i18n.number(lang, health.jobs.running)} · ${c(lang, "ব্যর্থ", "Failed")}: ${lekhapoth.i18n.number(lang, health.jobs.failed)}")
+    for job in health.failed {
+        b.element("p", [("class", "person")], "${job.tenant} · ${job.kind} · ${lekhapoth.i18n.number(lang, job.attempts)} · ${job.error}")
+    }
+    b.to_str()
+}
