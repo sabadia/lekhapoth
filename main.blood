@@ -11,7 +11,7 @@ pub fn reply(command: str) -> Option<str> {
     }
 }
 
-const USAGE: str = "usage: lekhapoth version\n       lekhapoth serve DATA_DIR [PORT]\n       lekhapoth worker DATA_DIR\n       lekhapoth import-pg DATA_DIR TENANT_ID DUMP.jsonl\n       lekhapoth tenant add DATA_DIR ID adult|general HOSTNAME NAME [bn|en]\n       lekhapoth tenant host DATA_DIR ID HOSTNAME\n       lekhapoth tenant indexing DATA_DIR ID on|off\n       lekhapoth user owner DATA_DIR TENANT EMAIL\n"
+const USAGE: str = "usage: lekhapoth version\n       lekhapoth serve DATA_DIR [PORT]\n       lekhapoth worker DATA_DIR\n       lekhapoth import-pg DATA_DIR TENANT_ID DUMP.jsonl\n       lekhapoth tenant add DATA_DIR ID adult|general HOSTNAME NAME [bn|en]\n       lekhapoth tenant host DATA_DIR ID HOSTNAME\n       lekhapoth tenant indexing DATA_DIR ID on|off\n       lekhapoth tenant page DATA_DIR ID about|terms|privacy bn|en FILE.md\n       lekhapoth user owner DATA_DIR TENANT EMAIL\n"
 
 const DEFAULT_PORT: u16 = 8080
 
@@ -116,6 +116,29 @@ fn run_tenant_indexing(data_dir: str, id: str, state: str) -> u8 needs { std.sys
     }
 }
 
+/// Writes a tenant's about, terms or privacy page from a Markdown file.
+fn run_tenant_page(data_dir: str, id: str, name: str, lang: str, file: str) -> u8 needs { std.sys.Host } {
+    try {
+        let control = lekhapoth.tenant.open_control(data_dir)?
+        defer bsqlite.Database.close(move control)
+        if lekhapoth.store.tenant_rating(mut control, id)? is .None {
+            std.sys.Stdio.eprintln("tenant page: there is no such tenant")
+            return 1
+        }
+        let markdown = std.sys.Fs.read_text(file)?
+        let site = lekhapoth.tenant.open_site(data_dir, id)?
+        defer bsqlite.Database.close(move site)
+        lekhapoth.store.set_setting(mut site, "page.$name.$lang", std.json.encode<str>(markdown), std.sys.Clock.wall().ns / 1_000_000)?
+        std.sys.Stdio.write_out("wrote the $lang $name page of $id\n")?
+        0
+    } catch {
+        _ => {
+            std.sys.Stdio.eprintln("tenant page: the file could not be read or the page written")
+            1
+        }
+    }
+}
+
 /// Makes a registered user the owner of a tenant, with every permission.
 fn run_user_owner(data_dir: str, id: str, address: str) -> u8 needs { std.sys.Host } {
     try {
@@ -195,6 +218,9 @@ pub fn main() -> u8 fails { std.sys.IoError } {
         if command == "tenant" && args.len() == 5 && args[1] == "host" { return run_tenant_host(args[2], args[3], args[4]) }
         if command == "tenant" && args.len() == 5 && args[1] == "indexing" && (args[4] == "on" || args[4] == "off") {
             return run_tenant_indexing(args[2], args[3], args[4])
+        }
+        if command == "tenant" && args.len() == 7 && args[1] == "page" && (args[4] == "about" || args[4] == "terms" || args[4] == "privacy") && (args[5] == "bn" || args[5] == "en") {
+            return run_tenant_page(args[2], args[3], args[4], args[5], args[6])
         }
         if command == "user" && args.len() == 5 && args[1] == "owner" { return run_user_owner(args[2], args[3], args[4]) }
         std.sys.Stdio.write_out(USAGE)?

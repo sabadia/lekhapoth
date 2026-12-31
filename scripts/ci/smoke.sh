@@ -52,4 +52,7 @@ until grep -q '"kind":"cleanup"' "$data/logs/worker.log" 2>/dev/null; do
 done
 grep -q '"level":"info"' "$data/logs/worker.log" || fail "the worker's job failed"
 [ "$(code one.localhost /bn)" = 200 ] || fail "the server stopped answering beside the worker"
+printf '# Synthetic terms\n' >"$data/terms.md"
+"$bin" tenant page "$data" one terms en "$data/terms.md" >/dev/null || fail "a page could not be written"
+case $(get one.localhost /en/terms) in *"Synthetic terms"*) ;; *) fail "the written page is not served" ;; esac
 echo "smoke: ok"

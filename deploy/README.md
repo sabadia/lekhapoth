@@ -8,6 +8,7 @@ sh deploy/install.sh
 ~/lekhapoth/current/lekhapoth tenant add ~/lekhapoth/data ID adult HOSTNAME NAME
 ~/lekhapoth/current/lekhapoth tenant host ~/lekhapoth/data ID ANOTHER_HOSTNAME   # no restart needed
 ~/lekhapoth/current/lekhapoth tenant indexing ~/lekhapoth/data ID off   # for a preview copy
+~/lekhapoth/current/lekhapoth tenant page ~/lekhapoth/data ID terms en terms.md   # about, terms, privacy; bn, en
 ```
 
 Needs `curl`, `sqlite3`, `flock` and `sha256sum`.
