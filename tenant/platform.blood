@@ -1,0 +1,247 @@
+namespace lekhapoth.tenant
+
+// The changes and views of the super-admin console. It is the only way across
+// tenants; a tenant's own admin has none of this.
+
+/// What came of a change.
+@derive(Copy, Eq, Show)
+pub enum Outcome {
+    Done,
+    BadInput,
+    Unknown,
+    Taken,
+    /// The address belongs to a local user of that tenant: link them on purpose.
+    LocalEmail,
+    AdultContent,
+    LastHost,
+    Unavailable,
+}
+
+pub struct TenantView {
+    pub tenant: lekhapoth.store.TenantRow,
+    pub hosts: Vec<str>,
+    pub owners: Vec<str>,
+    /// Whether its database opened.
+    pub open: bool,
+    pub readers: i64,
+    pub items: i64,
+}
+
+pub struct AccountView {
+    pub account: lekhapoth.store.Account,
+    pub tenants: Vec<str>,
+}
+
+pub struct HealthView {
+    pub tenants: Vec<TenantView>,
+    pub jobs: lekhapoth.store.JobCounts,
+    pub failed: Vec<lekhapoth.store.FailedJob>,
+}
+
+/// Whether a hostname is some tenant's.
+pub fn Registry.claims_host(mut r: Registry, host: str) -> bool needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    lekhapoth.store.tenant_by_host(mut r.control, host)?.is_some()
+}
+
+pub fn Registry.tenant_views(mut r: Registry) -> Vec<TenantView> needs { std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { bsqlite.Error, std.Malformed } {
+    let out: Vec<TenantView> = []
+    for row in lekhapoth.store.all_tenants(mut r.control)? {
+        out.push(Registry.view_of_tenant(mut r, row.clone())?)
+    }
+    out
+}
+
+pub fn Registry.tenant_view(mut r: Registry, id: str) -> Option<TenantView> needs { std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { bsqlite.Error, std.Malformed } {
+    let .Some(row) = lekhapoth.store.tenant_row(mut r.control, id)? else { return .None }
+    .Some(Registry.view_of_tenant(mut r, row)?)
+}
+
+priv fn Registry.view_of_tenant(mut r: Registry, move row: lekhapoth.store.TenantRow) -> TenantView needs { std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { bsqlite.Error, std.Malformed } {
+    let hosts = lekhapoth.store.hosts_of(mut r.control, row.id)?
+    let .Some(site) = Registry.site_of(mut r, row.id) else {
+        return TenantView { tenant: row, hosts, owners: [], open: false, readers: 0, items: 0 }
+    }
+    let owners = lekhapoth.store.owner_emails(mut r.sites[site])?
+    let readers = lekhapoth.store.reader_count(mut r.sites[site])?
+    let items = lekhapoth.store.item_count(mut r.sites[site])?
+    TenantView { tenant: row, hosts, owners, open: true, readers, items }
+}
+
+/// `console` is the console's own hostname, which no tenant may take.
+pub fn Registry.new_tenant(mut r: Registry, id: str, name: str, rating: str, language: str, hostname: str, console: str, now_ms: i64) -> Outcome needs { std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { bsqlite.Error, std.Malformed } {
+    let .Some(kind) = lekhapoth.domain.parse_rating(rating) else { return .BadInput }
+    let .Some(host) = lekhapoth.domain.normalize_host(hostname) else { return .BadInput }
+    if !lekhapoth.domain.is_tenant_id(id) || name.trim().is_empty() || name.len() > 200 || (language != "bn" && language != "en") { return .BadInput }
+    if host == console || Registry.claims_host(mut r, host)? || lekhapoth.store.tenant_row(mut r.control, id)?.is_some() { return .Taken }
+    let tenant = lekhapoth.store.Tenant { id: id.clone(), name: name.trim().clone(), rating: kind, suspended: false, default_language: language.clone() }
+    let made: Option<()> = try lekhapoth.store.create_tenant(mut r.control, tenant, host, now_ms)
+    if made.is_none() { return .BadInput }
+    let .Some(_) = Registry.site_of(mut r, id) else { return .Unavailable }
+    .Done
+}
+
+pub fn Registry.suspend_tenant(mut r: Registry, id: str, suspended: bool) -> Outcome needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    if lekhapoth.store.tenant_row(mut r.control, id)?.is_none() { return .Unknown }
+    lekhapoth.store.set_tenant_suspended(mut r.control, id, suspended)?
+    .Done
+}
+
+/// A tenant with adult items cannot become general: the age gate and the adult
+/// labels would come off them.
+pub fn Registry.rate_tenant(mut r: Registry, id: str, rating: str) -> Outcome needs { std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { bsqlite.Error, std.Malformed } {
+    let .Some(kind) = lekhapoth.domain.parse_rating(rating) else { return .BadInput }
+    if lekhapoth.store.tenant_row(mut r.control, id)?.is_none() { return .Unknown }
+    if kind == .General {
+        // A database that cannot be read may hold anything.
+        let .Some(site) = Registry.site_of(mut r, id) else { return .Unavailable }
+        if lekhapoth.store.adult_rows(mut r.sites[site])? > 0 { return .AdultContent }
+    }
+    lekhapoth.store.set_tenant_rating(mut r.control, id, kind)?
+    .Done
+}
+
+/// The quota in MiB; 0 means no limit.
+pub fn Registry.quota_tenant(mut r: Registry, id: str, mib: str) -> Outcome needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let parsed: Option<u64> = try std.num.parse_u64(mib)
+    let .Some(n) = parsed else { return .BadInput }
+    if n > 1_000_000_000 { return .BadInput }
+    if lekhapoth.store.tenant_row(mut r.control, id)?.is_none() { return .Unknown }
+    lekhapoth.store.set_tenant_quota(mut r.control, id, n.to_i64() * 1_048_576)?
+    .Done
+}
+
+pub fn Registry.add_hostname(mut r: Registry, id: str, hostname: str, console: str) -> Outcome needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let .Some(host) = lekhapoth.domain.normalize_host(hostname) else { return .BadInput }
+    if lekhapoth.store.tenant_row(mut r.control, id)?.is_none() { return .Unknown }
+    if host == console || Registry.claims_host(mut r, host)? { return .Taken }
+    let added: Option<()> = try lekhapoth.store.add_host(mut r.control, host, id)
+    if added.is_none() { return .BadInput }
+    .Done
+}
+
+pub fn Registry.drop_hostname(mut r: Registry, id: str, hostname: str) -> Outcome needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let hosts = lekhapoth.store.hosts_of(mut r.control, id)?
+    if !hosts.contains(hostname.clone()) { return .Unknown }
+    if hosts.len() == 1 { return .LastHost }
+    lekhapoth.store.remove_host(mut r.control, hostname, id)?
+    .Done
+}
+
+/// Makes a user of the tenant its owner, registering them first when the
+/// address is new there. `user_id` and `password_hash` are used only then.
+pub fn Registry.add_owner(mut r: Registry, id: str, address: str, name: str, user_id: str, password_hash: str, now_ms: i64) -> Outcome needs { std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { bsqlite.Error, std.Malformed } {
+    let .Some(email) = lekhapoth.domain.normalize_email(address) else { return .BadInput }
+    if lekhapoth.store.tenant_row(mut r.control, id)?.is_none() { return .Unknown }
+    let .Some(site) = Registry.site_of(mut r, id) else { return .Unavailable }
+    if lekhapoth.store.user_by_email(mut r.sites[site], email)?.is_none() {
+        if name.trim().is_empty() || name.len() > 200 || password_hash.is_empty() { return .BadInput }
+        let _ = lekhapoth.store.create_user(mut r.sites[site], user_id, email, name.trim(), password_hash, now_ms)?
+    }
+    if !lekhapoth.store.make_owner(mut r.sites[site], email, now_ms)? { return .Unknown }
+    .Done
+}
+
+pub fn Registry.account_views(mut r: Registry) -> Vec<AccountView> needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let out: Vec<AccountView> = []
+    for account in lekhapoth.store.all_accounts(mut r.control)? {
+        out.push(AccountView { account: account.clone(), tenants: lekhapoth.store.memberships_of(mut r.control, account.id)? })
+    }
+    out
+}
+
+pub fn Registry.account_view(mut r: Registry, id: str) -> Option<AccountView> needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let .Some(account) = lekhapoth.store.account_by_id(mut r.control, id)? else { return .None }
+    let tenants = lekhapoth.store.memberships_of(mut r.control, id)?
+    .Some(AccountView { account, tenants })
+}
+
+pub fn Registry.tenant_rows(mut r: Registry) -> Vec<lekhapoth.store.TenantRow> needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    lekhapoth.store.all_tenants(mut r.control)?
+}
+
+pub fn Registry.new_account(mut r: Registry, id: str, address: str, name: str, password_hash: str, now_ms: i64) -> Outcome needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let .Some(email) = lekhapoth.domain.normalize_email(address) else { return .BadInput }
+    if name.trim().is_empty() || name.len() > 200 || password_hash.is_empty() { return .BadInput }
+    if !lekhapoth.store.add_account(mut r.control, id, email, name.trim(), password_hash, false, now_ms)? { return .Taken }
+    .Done
+}
+
+/// Lets an account sign in to a tenant. `link` hands an existing local user with
+/// the same address to the account; without it that is refused.
+pub fn Registry.grant(mut r: Registry, account_id: str, tenant_id: str, link: bool, user_id: str, now_ms: i64) -> Outcome needs { std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { bsqlite.Error, std.Malformed } {
+    let .Some(account) = lekhapoth.store.account_by_id(mut r.control, account_id)? else { return .Unknown }
+    if lekhapoth.store.tenant_row(mut r.control, tenant_id)?.is_none() { return .Unknown }
+    let .Some(site) = Registry.site_of(mut r, tenant_id) else { return .Unavailable }
+    if lekhapoth.store.account_user(mut r.sites[site], account_id)?.is_none() {
+        match lekhapoth.store.user_by_email(mut r.sites[site], account.email)? {
+            .Some(local) => {
+                if !local.account_id.is_empty() { return .Taken }
+                if !link { return .LocalEmail }
+                lekhapoth.store.link_account(mut r.sites[site], local.id, account_id, now_ms)?
+                // Whoever was signed in with the old password signs in again.
+                lekhapoth.store.revoke_sessions(mut r.sites[site], local.id, now_ms)?
+            }
+            .None => lekhapoth.store.add_account_user(mut r.sites[site], user_id, account_id, account.email, account.display_name, now_ms)?
+        }
+    }
+    lekhapoth.store.add_membership(mut r.control, account_id, tenant_id, now_ms)?
+    .Done
+}
+
+priv fn Registry.sign_out_member(mut r: Registry, account_id: str, tenant_id: str, now_ms: i64) needs { std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { bsqlite.Error, std.Malformed } {
+    let .Some(site) = Registry.site_of(mut r, tenant_id) else { return }
+    let .Some(user) = lekhapoth.store.account_user(mut r.sites[site], account_id)? else { return }
+    lekhapoth.store.revoke_sessions(mut r.sites[site], user.id, now_ms)?
+}
+
+pub fn Registry.revoke(mut r: Registry, account_id: str, tenant_id: str, now_ms: i64) -> Outcome needs { std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { bsqlite.Error, std.Malformed } {
+    if !lekhapoth.store.memberships_of(mut r.control, account_id)?.contains(tenant_id.clone()) { return .Unknown }
+    lekhapoth.store.remove_membership(mut r.control, account_id, tenant_id)?
+    Registry.sign_out_member(mut r, account_id, tenant_id, now_ms)?
+    .Done
+}
+
+priv fn Registry.sign_out_everywhere(mut r: Registry, account_id: str, now_ms: i64) needs { std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { bsqlite.Error, std.Malformed } {
+    for tenant_id in lekhapoth.store.memberships_of(mut r.control, account_id)? {
+        Registry.sign_out_member(mut r, account_id, tenant_id, now_ms)?
+    }
+    lekhapoth.store.end_console_sessions(mut r.control, account_id)?
+}
+
+pub fn Registry.suspend_account(mut r: Registry, account_id: str, active: bool, now_ms: i64) -> Outcome needs { std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { bsqlite.Error, std.Malformed } {
+    if lekhapoth.store.account_by_id(mut r.control, account_id)?.is_none() { return .Unknown }
+    lekhapoth.store.set_account_active(mut r.control, account_id, active)?
+    if !active { Registry.sign_out_everywhere(mut r, account_id, now_ms)? }
+    .Done
+}
+
+pub fn Registry.reset_account_password(mut r: Registry, account_id: str, password_hash: str, now_ms: i64) -> Outcome needs { std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { bsqlite.Error, std.Malformed } {
+    if password_hash.is_empty() { return .BadInput }
+    if lekhapoth.store.account_by_id(mut r.control, account_id)?.is_none() { return .Unknown }
+    lekhapoth.store.set_account_password(mut r.control, account_id, password_hash)?
+    Registry.sign_out_everywhere(mut r, account_id, now_ms)?
+    .Done
+}
+
+pub fn Registry.health(mut r: Registry) -> HealthView needs { std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { bsqlite.Error, std.Malformed } {
+    let tenants = Registry.tenant_views(mut r)?
+    let jobs = lekhapoth.store.job_counts(mut r.control)?
+    let failed = lekhapoth.store.failed_jobs(mut r.control, 20)?
+    HealthView { tenants, jobs, failed }
+}
+
+pub fn Registry.console_account(mut r: Registry, token_hash: str, now_ms: i64) -> Option<lekhapoth.store.Account> needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    lekhapoth.store.console_account(mut r.control, token_hash, now_ms)?
+}
+
+pub fn Registry.account_by_email(mut r: Registry, email: str) -> Option<lekhapoth.store.Account> needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    lekhapoth.store.account_by_email(mut r.control, email)?
+}
+
+pub fn Registry.start_console_session(mut r: Registry, token_hash: str, account_id: str, now_ms: i64, expires_ms: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    lekhapoth.store.start_console_session(mut r.control, token_hash, account_id, now_ms, expires_ms)?
+}
+
+pub fn Registry.end_console_session(mut r: Registry, token_hash: str) needs { std.sys.Fs } fails { bsqlite.Error } {
+    lekhapoth.store.end_console_session(mut r.control, token_hash)?
+}

@@ -1,0 +1,59 @@
+schema_version: 1
+id: 01a2cd00-ee21-7c34-befa-9ff326686db6
+status: draft
+created_at: '2026-12-31T16:48:39Z'
+updated_at: '2026-12-31T16:48:39Z'
+affirmed_at: null
+affirmed_by: null
+author:
+  kind: agent
+  name: null
+  tool: claude-code
+goal: 'Super-admin console on its own hostname: tenants, domains, rating, suspension, quotas, first owner, multi-tenant accounts and memberships, health. A tenant host never serves the console and the console host never serves a tenant.'
+constraints: []
+rejected: []
+assumptions: []
+falsifier: ''
+evidence: []
+links:
+- path: deploy/README.md
+  start_line: null
+  end_line: null
+- path: main.blood
+  start_line: null
+  end_line: null
+- path: scripts/ci/smoke.sh
+  start_line: null
+  end_line: null
+- path: store/control.blood
+  start_line: null
+  end_line: null
+- path: store/control_tests.blood
+  start_line: null
+  end_line: null
+- path: tenant/registry.blood
+  start_line: null
+  end_line: null
+- path: web/server.blood
+  start_line: null
+  end_line: null
+- path: store/platform.blood
+  start_line: null
+  end_line: null
+- path: tenant/platform.blood
+  start_line: null
+  end_line: null
+- path: web/console.blood
+  start_line: null
+  end_line: null
+- path: web/console_pages.blood
+  start_line: null
+  end_line: null
+- path: web/console_tests.blood
+  start_line: null
+  end_line: null
+adr: null
+risks: []
+source:
+  kind: flags
+  ref: null

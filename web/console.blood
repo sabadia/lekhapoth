@@ -1,0 +1,297 @@
+namespace lekhapoth.web
+
+// The super-admin console. It answers on its own hostname and nowhere else, and
+// that hostname serves no tenant.
+
+/// How long a console sign-in lasts.
+priv const CONSOLE_SECONDS: u64 = 43_200
+
+/// What a `Host` header means for the console.
+@derive(Copy, Eq, Show)
+pub enum ConsoleHost {
+    Not,
+    Console,
+    /// Also a tenant's hostname: neither is served until one of them changes.
+    Conflict,
+}
+
+/// `console` is the configured hostname, empty when there is no console.
+priv fn console_host(mut app: App, host: str) -> ConsoleHost needs { std.sys.Fs, std.sys.Stdio } fails { bsqlite.Error, std.Malformed } {
+    if app.console.is_empty() || lekhapoth.domain.normalize_host(host) != .Some(app.console.clone()) { return .Not }
+    if lekhapoth.tenant.Registry.claims_host(mut app.registry, app.console)? {
+        std.sys.Stdio.eprintln("console: its hostname is also a tenant's, so neither is served")
+        return .Conflict
+    }
+    .Console
+}
+
+/// The console's session token in a `Cookie` header, or empty.
+priv fn console_token(cookie: str) -> str {
+    for pair in cookie.split(";") {
+        let one = pair.trim()
+        if one.starts_with("csid=") { return one[5..one.len()].clone() }
+    }
+    ""
+}
+
+priv fn console_cookie(token: str, seconds: u64) -> str {
+    "csid=$token; Path=/; Max-Age=$seconds; SameSite=Strict; HttpOnly; Secure"
+}
+
+priv fn kept_private(move response: http.Response) -> http.Response {
+    let private = http.Response.with_header(move response, "cache-control", "private, no-store")
+    http.Response.with_header(move private, "x-robots-tag", "noindex")
+}
+
+priv fn console_shown(status: u16, lang: lekhapoth.i18n.Lang, signed_in: bool, path: str, title: str, content: str) -> http.Response {
+    kept_private(hypertext(status, console_layout(lang, signed_in, path, title, content)))
+}
+
+priv fn console_missing(lang: lekhapoth.i18n.Lang, signed_in: bool) -> http.Response {
+    let title = lekhapoth.i18n.tr(lang, .NotFoundTitle)
+    console_shown(404, lang, signed_in, "", title, message_content(lang, title, lekhapoth.i18n.tr(lang, .NotFoundBody)))
+}
+
+/// A console path: the language, then what comes after it.
+priv fn console_path(path: str) -> Option<(lekhapoth.i18n.Lang, Vec<str>)> {
+    let split = path.split("/")
+    if split.len() < 2 || !split[0].is_empty() { return .None }
+    let .Some(lang) = lekhapoth.i18n.parse_lang(split[1]) else { return .None }
+    let parts: Vec<str> = []
+    for i in 2..split.len() {
+        if split[i].is_empty() && i + 1 == split.len() { break }
+        parts.push(split[i].clone())
+    }
+    .Some((lang, parts))
+}
+
+/// A page of the console. `problem` is shown above its forms.
+priv fn console_view(mut app: App, lang: lekhapoth.i18n.Lang, parts: Vec<str>, problem: str, status: u16) -> http.Response needs { std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { bsqlite.Error, std.Malformed } {
+    if parts.len() == 0 {
+        let views = lekhapoth.tenant.Registry.tenant_views(mut app.registry)?
+        return console_shown(status, lang, true, "", tenants_title(lang), tenants_content(lang, views, problem))
+    }
+    if parts.len() == 2 && parts[0] == "tenants" {
+        let .Some(view) = lekhapoth.tenant.Registry.tenant_view(mut app.registry, parts[1])? else { return console_missing(lang, true) }
+        return console_shown(status, lang, true, "/tenants/${view.tenant.id}", view.tenant.name, tenant_content(lang, view, problem))
+    }
+    if parts.len() == 1 && parts[0] == "accounts" {
+        let views = lekhapoth.tenant.Registry.account_views(mut app.registry)?
+        return console_shown(status, lang, true, "/accounts", accounts_title(lang), accounts_content(lang, views, problem))
+    }
+    if parts.len() == 2 && parts[0] == "accounts" {
+        let .Some(view) = lekhapoth.tenant.Registry.account_view(mut app.registry, parts[1])? else { return console_missing(lang, true) }
+        let tenants = lekhapoth.tenant.Registry.tenant_rows(mut app.registry)?
+        return console_shown(status, lang, true, "/accounts/${encoded(view.account.id)}", view.account.email, account_detail_content(lang, view, tenants, problem))
+    }
+    if parts.len() == 1 && parts[0] == "health" {
+        let health = lekhapoth.tenant.Registry.health(mut app.registry)?
+        return console_shown(status, lang, true, "/health", health_title(lang), health_content(lang, health))
+    }
+    console_missing(lang, true)
+}
+
+priv fn console_get(mut app: App, path: str, cookie: str) -> Answer needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } fails { bsqlite.Error, std.Malformed } {
+    match parse_path(path) {
+        .Health => return answer(plain(200, "ok console"), "", .Health)
+        .Asset { name } => {
+            if asset(app.assets, name) is .Some(found) { return answer(found.clone(), "", .Asset) }
+            return answer(plain(404, "not found"), "", .Unmatched)
+        }
+        _ => {}
+    }
+    if path == "/" { return answer(redirect("/bn"), "", .Redirect) }
+    let .Some(asked) = console_path(path) else { return answer(plain(404, "not found"), "", .Unmatched) }
+    let (lang, parts) = asked
+    let code = lekhapoth.i18n.Lang.code(lang)
+    let now_ms = std.sys.Clock.wall().ns / 1_000_000
+    let signed_in = lekhapoth.tenant.Registry.console_account(mut app.registry, token_hash(console_token(cookie)), now_ms)?.is_some()
+    if parts.len() == 1 && parts[0] == "signin" {
+        return answer(console_shown(200, lang, false, "/signin", lekhapoth.i18n.tr(lang, .SignIn), console_sign_in_content(lang, "", "")), "", .Auth)
+    }
+    if !signed_in { return answer(redirect("/$code/signin"), "", .Admin) }
+    answer(console_view(mut app, lang, parts, "", 200)?, "", .Admin)
+}
+
+priv fn console_redirect(location: str, cookie: str = "") -> http.Response {
+    let response = secured(http.Response.with_header(http.Response.text(303, ""), "location", location), "text/plain; charset=utf-8")
+    if cookie.is_empty() { return kept_private(move response) }
+    kept_private(http.Response.with_header(move response, "set-cookie", cookie))
+}
+
+priv enum SignInLook {
+    Refused { answer: Answer },
+    Check { account_id: str, stored: str, email: str },
+}
+
+priv fn console_look(mut app: App, sent: Submission, lang: lekhapoth.i18n.Lang) -> SignInLook needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error, std.Malformed } {
+    let email = lekhapoth.domain.normalize_email(form_field(sent.body, "email")) ?? ""
+    let now = std.sys.Clock.now()
+    if throttled(mut app, "console ${sent.client}", AUTH_WEIGHT, now) > 0 || throttled(mut app, "console @$email", AUTH_WEIGHT, now) > 0 {
+        return .Refused { answer: answer(plain(429, "too many tries"), "", .Auth) }
+    }
+    let found = lekhapoth.tenant.Registry.account_by_email(mut app.registry, email)?
+    if found is .Some(account) {
+        if account.superadmin && account.active {
+            return .Check { account_id: account.id.clone(), stored: account.password_hash.clone(), email }
+        }
+    }
+    .Check { account_id: "", stored: "", email }
+}
+
+priv fn console_begin(mut app: App, lang: lekhapoth.i18n.Lang, account_id: str) -> Answer needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { bsqlite.Error, std.os.Errno } {
+    let token = std.enc.base64_str(std.sys.Random.bytes(32)?.view_of(), .UrlNoPad)
+    let now_ms = std.sys.Clock.wall().ns / 1_000_000
+    lekhapoth.tenant.Registry.start_console_session(mut app.registry, token_hash(token), account_id, now_ms, now_ms + CONSOLE_SECONDS.to_i64() * 1000)?
+    answer(console_redirect("/${lekhapoth.i18n.Lang.code(lang)}", console_cookie(token, CONSOLE_SECONDS)), "", .Auth)
+}
+
+priv fn console_sign_in(app: std.sync.Shared<std.sync.Mutex<App>>, sent: Submission, lang: lekhapoth.i18n.Lang) -> Answer needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } {
+    let looked: Option<SignInLook> = std.sync.Shared.with_mutex(app, { mut a =>
+        let got: Option<SignInLook> = try console_look(mut a, sent, lang)
+        got
+    })
+    let .Some(found) = looked else { return console_broken() }
+    match found {
+        .Refused { answer: refused } => refused.clone()
+        .Check { account_id, stored, email } => {
+            // Hashed outside the lock, and always, so the time tells nothing.
+            let password = form_field(sent.body, "password")
+            let usable = !account_id.is_empty() && password.len() <= PASSWORD_MAX
+            let matched = lekhapoth.domain.verify_password(if usable { password } else { "" }, if usable { stored } else { NO_SUCH_USER })
+            if !usable || !matched {
+                let content = console_sign_in_content(lang, email, lekhapoth.i18n.tr(lang, .BadSignIn))
+                return answer(console_shown(401, lang, false, "/signin", lekhapoth.i18n.tr(lang, .SignIn), content), "", .Auth)
+            }
+            let done: Option<Answer> = std.sync.Shared.with_mutex(app, { mut a =>
+                let got: Option<Answer> = try console_begin(mut a, lang, account_id)
+                got
+            })
+            done ?? console_broken()
+        }
+    }
+}
+
+priv fn console_broken() -> Answer needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("console change failed: internal error")
+    answer(plain(500, "internal error"), "", .Unmatched)
+}
+
+/// Where a change goes back to, and what came of it.
+priv struct Changed {
+    pub back: Vec<str>,
+    pub outcome: lekhapoth.tenant.Outcome,
+}
+
+/// Makes the change a posted form asks for. `password_hash` is of the form's
+/// password, or empty when it had no usable one. `None` for no such form.
+priv fn console_change(mut app: App, parts: Vec<str>, sent: Submission, me: str, password_hash: str) -> Option<Changed> needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } fails { bsqlite.Error, std.Malformed, std.os.Errno } {
+    let now_ms = std.sys.Clock.wall().ns / 1_000_000
+    let action = form_field(sent.body, "action")
+    let new_id = random_id()?
+    if parts.len() == 1 && parts[0] == "tenants" {
+        let id = form_field(sent.body, "id")
+        let outcome = lekhapoth.tenant.Registry.new_tenant(mut app.registry, id, form_field(sent.body, "name"), form_field(sent.body, "rating"), form_field(sent.body, "language"), form_field(sent.body, "hostname"), app.console, now_ms)?
+        let back: Vec<str> = if outcome == .Done { ["tenants", id.clone()] } else { [] }
+        return .Some(Changed { back, outcome })
+    }
+    if parts.len() == 2 && parts[0] == "tenants" {
+        let id = parts[1].clone()
+        let outcome = if action == "suspend" || action == "activate" {
+            lekhapoth.tenant.Registry.suspend_tenant(mut app.registry, id, action == "suspend")?
+        } else if action == "rating" {
+            lekhapoth.tenant.Registry.rate_tenant(mut app.registry, id, form_field(sent.body, "rating"))?
+        } else if action == "quota" {
+            lekhapoth.tenant.Registry.quota_tenant(mut app.registry, id, form_field(sent.body, "mib"))?
+        } else if action == "host-add" {
+            lekhapoth.tenant.Registry.add_hostname(mut app.registry, id, form_field(sent.body, "hostname"), app.console)?
+        } else if action == "host-remove" {
+            lekhapoth.tenant.Registry.drop_hostname(mut app.registry, id, form_field(sent.body, "hostname"))?
+        } else if action == "owner" {
+            lekhapoth.tenant.Registry.add_owner(mut app.registry, id, form_field(sent.body, "email"), form_field(sent.body, "name"), new_id, password_hash, now_ms)?
+        } else {
+            return .None
+        }
+        return .Some(Changed { back: ["tenants", id], outcome })
+    }
+    if parts.len() == 1 && parts[0] == "accounts" {
+        let outcome = lekhapoth.tenant.Registry.new_account(mut app.registry, new_id, form_field(sent.body, "email"), form_field(sent.body, "name"), password_hash, now_ms)?
+        let back: Vec<str> = if outcome == .Done { ["accounts", new_id.clone()] } else { ["accounts"] }
+        return .Some(Changed { back, outcome })
+    }
+    if parts.len() == 2 && parts[0] == "accounts" {
+        let id = parts[1].clone()
+        let outcome = if action == "grant" {
+            lekhapoth.tenant.Registry.grant(mut app.registry, id, form_field(sent.body, "tenant"), !form_field(sent.body, "link").is_empty(), new_id, now_ms)?
+        } else if action == "revoke" {
+            lekhapoth.tenant.Registry.revoke(mut app.registry, id, form_field(sent.body, "tenant"), now_ms)?
+        } else if action == "suspend" || action == "activate" {
+            // Suspending oneself would leave the console with nobody.
+            if id == me { lekhapoth.tenant.Outcome.BadInput } else { lekhapoth.tenant.Registry.suspend_account(mut app.registry, id, action == "activate", now_ms)? }
+        } else if action == "password" {
+            lekhapoth.tenant.Registry.reset_account_password(mut app.registry, id, password_hash, now_ms)?
+        } else {
+            return .None
+        }
+        return .Some(Changed { back: ["accounts", id], outcome })
+    }
+    .None
+}
+
+priv fn console_apply(mut app: App, lang: lekhapoth.i18n.Lang, parts: Vec<str>, sent: Submission, me: str, password_hash: str) -> Answer needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } fails { bsqlite.Error, std.Malformed, std.os.Errno } {
+    let changed = console_change(mut app, parts, sent, me, password_hash)?
+    let .Some(result) = changed else { return answer(plain(405, "method not allowed"), "", .Unmatched) }
+    if result.outcome == .Done {
+        let path = "/${lekhapoth.i18n.Lang.code(lang)}/${std.text.join(result.back, "/")}"
+        return answer(console_redirect(path), "", .Admin)
+    }
+    let status: u16 = if result.outcome == .Unknown { 404 } else { 400 }
+    answer(console_view(mut app, lang, result.back, outcome_message(lang, result.outcome), status)?, "", .Admin)
+}
+
+/// The id of the signed-in super-admin, or empty.
+priv fn console_who(mut app: App, cookie: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error, std.Malformed } {
+    let now_ms = std.sys.Clock.wall().ns / 1_000_000
+    let held = lekhapoth.tenant.Registry.console_account(mut app.registry, token_hash(console_token(cookie)), now_ms)?
+    let .Some(account) = held else { return "" }
+    account.id.clone()
+}
+
+priv fn console_leave(mut app: App, cookie: str) needs { std.sys.Fs } fails { bsqlite.Error } {
+    lekhapoth.tenant.Registry.end_console_session(mut app.registry, token_hash(console_token(cookie)))?
+}
+
+/// The answer to a form posted to the console.
+pub fn console_submit(app: std.sync.Shared<std.sync.Mutex<App>>, sent: Submission) -> Answer needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } {
+    let .Some(asked) = console_path(sent.path) else { return answer(plain(404, "not found"), "", .Unmatched) }
+    let (lang, parts) = asked
+    if !same_origin(sent.origin, sent.host) { return answer(plain(403, "forbidden"), "", .Admin) }
+    let code = lekhapoth.i18n.Lang.code(lang)
+    if parts.len() == 1 && parts[0] == "signin" { return console_sign_in(app, sent, lang) }
+    let who: Option<str> = std.sync.Shared.with_mutex(app, { mut a =>
+        let got: Option<str> = try console_who(mut a, sent.cookie)
+        got
+    })
+    let .Some(me) = who else { return console_broken() }
+    if me.is_empty() { return answer(console_redirect("/$code/signin"), "", .Admin) }
+    if parts.len() == 1 && parts[0] == "signout" {
+        let left: Option<()> = std.sync.Shared.with_mutex(app, { mut a =>
+            let got: Option<()> = try console_leave(mut a, sent.cookie)
+            got
+        })
+        if left.is_none() { return console_broken() }
+        return answer(console_redirect("/$code/signin", console_cookie("", 0)), "", .Auth)
+    }
+    let password = form_field(sent.body, "password")
+    let hash = ""
+    if password.len() >= PASSWORD_MIN && password.len() <= PASSWORD_MAX {
+        let salt: Option<Vec<u8>> = try std.sys.Random.bytes(16)
+        let .Some(s) = salt else { return console_broken() }
+        hash = lekhapoth.domain.hash_password(password, s.view_of()) ?? ""
+    }
+    let done: Option<Answer> = std.sync.Shared.with_mutex(app, { mut a =>
+        let got: Option<Answer> = try console_apply(mut a, lang, parts, sent, me, hash)
+        got
+    })
+    done ?? console_broken()
+}

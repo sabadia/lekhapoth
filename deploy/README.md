@@ -21,8 +21,21 @@ Needs `curl`, `sqlite3`, `flock` and `sha256sum`.
 |---|---|---|
 | `LEKHAPOTH_BIND` | `127.0.0.1` | The address to listen on; `0.0.0.0` for every interface |
 | `LEKHAPOTH_PORT` | `8790` | |
+| `LEKHAPOTH_CONSOLE_HOST` | none | The hostname of the platform console; it must not be a tenant's |
 
 If `cloudflared` runs on the host, keep the default and point the tunnel at `http://127.0.0.1:8790`. If it runs in a Docker network, set `LEKHAPOTH_BIND` to that network's gateway (`docker network inspect NAME`) and point the tunnel there. Containers on that network can then reach the server and are trusted to say who the visitor is. With `0.0.0.0`, so is every machine that can reach the port: it can dodge the API rate limit by sending its own `CF-Connecting-IP`. Firewall the port if the network is not yours.
+
+## Platform console
+
+The super-admin manages tenants, hostnames, ratings, suspensions, quotas, owners and multi-tenant accounts on a hostname of its own. Point that hostname at the server like any other, add `LEKHAPOTH_CONSOLE_HOST=console.example.com` to `~/lekhapoth/env`, restart the service, and create the super-admin. The password is read from standard input, 12 to 128 characters:
+
+```sh
+read -rs P && printf '%s\n' "$P" | ~/lekhapoth/current/lekhapoth superadmin ~/lekhapoth/data you@example.com; unset P
+```
+
+Running it again for the same address sets a new password. Without `LEKHAPOTH_CONSOLE_HOST` there is no console. A hostname that is both the console's and a tenant's answers 503.
+
+The storage quota is recorded and shown; nothing enforces it yet.
 
 ## Updates and rollback
 

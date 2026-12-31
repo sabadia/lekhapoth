@@ -26,6 +26,8 @@ pub linear struct App {
     priv log: lekhapoth.observe.Log,
     priv assets: Vec<Asset>,
     priv api_limit: ratelimit.KeyedLimiter<str>,
+    /// The console's hostname, normalized; empty when there is none.
+    priv console: str,
 }
 
 /// How often each caller may use the API.
@@ -35,8 +37,9 @@ pub fn api_limiter() -> ratelimit.KeyedLimiter<str> fails { ratelimit.Error } {
     })?
 }
 
-pub fn App.new(move registry: lekhapoth.tenant.Registry, move log: lekhapoth.observe.Log, move assets: Vec<Asset>, move api_limit: ratelimit.KeyedLimiter<str>) -> App {
-    App { registry, log, assets, api_limit }
+pub fn App.new(move registry: lekhapoth.tenant.Registry, move log: lekhapoth.observe.Log, move assets: Vec<Asset>, move api_limit: ratelimit.KeyedLimiter<str>, console: str = "") -> App {
+    let name = lekhapoth.domain.normalize_host(console) ?? ""
+    App { registry, log, assets, api_limit, console: name }
 }
 
 /// Seconds to wait before this caller may call again; 0 to go on. A full table
@@ -238,6 +241,11 @@ priv fn page_response(mut db: bsqlite.Database, lang: lekhapoth.i18n.Lang, page:
 /// host learns nothing about which paths exist.
 pub fn respond(mut app: App, host: str, path: str, query: str = "", client: str = "", cookie: str = "") -> Answer needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } {
     try {
+        match console_host(mut app, host)? {
+            .Console => return console_get(mut app, path, cookie)?
+            .Conflict => return answer(plain(503, "unavailable"), "", .Unmatched)
+            .Not => {}
+        }
         match lekhapoth.tenant.Registry.resolve(mut app.registry, host)? {
             .Unknown => answer(plain(404, "not found"), "", .Unmatched)
             .Suspended => answer(plain(503, "suspended"), "", .Unmatched)
@@ -446,7 +454,15 @@ priv fn submission(req: http.Request) -> Option<Submission> {
 priv fn posted(app: std.sync.Shared<std.sync.Mutex<App>>, req: http.Request) -> http.Response needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } {
     let .Some(sent) = submission(req) else { return plain(400, "bad request") }
     let start = std.sys.Clock.now()
-    let got = if is_admin_path(sent.path) { admin_submit(app, sent) } else { submit(app, sent) }
+    let console: Option<ConsoleHost> = std.sync.Shared.with_mutex(app, { mut a =>
+        let found: Option<ConsoleHost> = try console_host(mut a, sent.host)
+        found
+    })
+    let got = match console ?? .Conflict {
+        .Console => console_submit(app, sent)
+        .Conflict => answer(plain(503, "unavailable"), "", .Unmatched)
+        .Not => if is_admin_path(sent.path) { admin_submit(app, sent) } else { submit(app, sent) }
+    }
     let finished = lekhapoth.observe.Request {
         tenant: got.tenant.clone(), route: got.route, status: got.response.status,
         duration_ms: (std.sys.Clock.now() - start) / 1_000_000,

@@ -11,7 +11,7 @@ pub fn reply(command: str) -> Option<str> {
     }
 }
 
-const USAGE: str = "usage: lekhapoth version\n       lekhapoth serve DATA_DIR [PORT]\n       lekhapoth worker DATA_DIR\n       lekhapoth import-pg DATA_DIR TENANT_ID DUMP.jsonl\n       lekhapoth tenant add DATA_DIR ID adult|general HOSTNAME NAME [bn|en]\n       lekhapoth tenant host DATA_DIR ID HOSTNAME\n       lekhapoth tenant indexing DATA_DIR ID on|off\n       lekhapoth tenant page DATA_DIR ID about|terms|privacy bn|en FILE.md\n       lekhapoth user owner DATA_DIR TENANT EMAIL\n"
+const USAGE: str = "usage: lekhapoth version\n       lekhapoth serve DATA_DIR [PORT]\n       lekhapoth worker DATA_DIR\n       lekhapoth import-pg DATA_DIR TENANT_ID DUMP.jsonl\n       lekhapoth tenant add DATA_DIR ID adult|general HOSTNAME NAME [bn|en]\n       lekhapoth tenant host DATA_DIR ID HOSTNAME\n       lekhapoth tenant indexing DATA_DIR ID on|off\n       lekhapoth tenant page DATA_DIR ID about|terms|privacy bn|en FILE.md\n       lekhapoth user owner DATA_DIR TENANT EMAIL\n       lekhapoth superadmin DATA_DIR EMAIL   (the password is read from standard input)\n"
 
 const DEFAULT_PORT: u16 = 8080
 
@@ -32,12 +32,17 @@ fn run_serve(data_dir: str, port: u16) -> u8 needs { std.sys.Host, std.tasks.Tas
             std.sys.Stdio.eprintln("serve: LEKHAPOTH_BIND must be an IPv4 address of this machine, or 0.0.0.0")
             return 2
         }
+        let console = std.sys.Env.var("LEKHAPOTH_CONSOLE_HOST") ?? ""
+        if !console.is_empty() && lekhapoth.domain.normalize_host(console).is_none() {
+            std.sys.Stdio.eprintln("serve: LEKHAPOTH_CONSOLE_HOST is not a hostname")
+            return 2
+        }
         let assets = lekhapoth.web.load_assets(std.sys.Env.var("LEKHAPOTH_ASSETS") ?? "assets")?
         let limiter = lekhapoth.web.api_limiter()?
         let registry = lekhapoth.tenant.Registry.open(data_dir)?
         std.sys.Stdio.eprintln("listening on $bind:$port")
         let log = lekhapoth.observe.Log.new("$data_dir/logs", std.sys.Clock.wall().ns / 1_000_000)
-        let app = lekhapoth.web.App.new(move registry, move log, move assets, move limiter)
+        let app = lekhapoth.web.App.new(move registry, move log, move assets, move limiter, console)
         lekhapoth.web.serve(move app, addr, port)?
         0
     } catch {
@@ -165,6 +170,40 @@ fn run_user_owner(data_dir: str, id: str, address: str) -> u8 needs { std.sys.Ho
     }
 }
 
+/// Creates the console's super-admin, or gives an account that role and a new
+/// password. The password comes on standard input, never as an argument.
+fn run_superadmin(data_dir: str, address: str) -> u8 needs { std.sys.Host } {
+    try {
+        let .Some(email) = lekhapoth.domain.normalize_email(address) else {
+            std.sys.Stdio.eprintln("superadmin: that is not an email address")
+            return 2
+        }
+        let input = std.sys.Stdio.read_all_bytes(4096)?.to_str()?
+        let lines = input.lines()
+        let password = if lines.is_empty() { "" } else { lines[0].clone() }
+        if password.len() < 12 || password.len() > 128 {
+            std.sys.Stdio.eprintln("superadmin: the password must be 12 to 128 characters")
+            return 2
+        }
+        let salt = std.sys.Random.bytes(16)?
+        let .Some(hash) = lekhapoth.domain.hash_password(password, salt.view_of()) else {
+            std.sys.Stdio.eprintln("superadmin: the password could not be hashed")
+            return 1
+        }
+        let control = lekhapoth.tenant.open_control(data_dir)?
+        defer bsqlite.Database.close(move control)
+        let id = std.enc.hex_str(std.sys.Random.bytes(16)?.view_of())
+        lekhapoth.store.save_superadmin(mut control, id, email, hash, std.sys.Clock.wall().ns / 1_000_000)?
+        std.sys.Stdio.write_out("that account is a super-admin\n")?
+        0
+    } catch {
+        _ => {
+            std.sys.Stdio.eprintln("superadmin: the password or the database could not be read or written")
+            1
+        }
+    }
+}
+
 fn run_import(data_dir: str, id: str, dump: str) -> u8 needs { std.sys.Host } {
     try {
         let control = lekhapoth.tenant.open_control(data_dir)?
@@ -222,6 +261,7 @@ pub fn main() -> u8 fails { std.sys.IoError } {
         if command == "tenant" && args.len() == 7 && args[1] == "page" && (args[4] == "about" || args[4] == "terms" || args[4] == "privacy") && (args[5] == "bn" || args[5] == "en") {
             return run_tenant_page(args[2], args[3], args[4], args[5], args[6])
         }
+        if command == "superadmin" && args.len() == 3 { return run_superadmin(args[1], args[2]) }
         if command == "user" && args.len() == 5 && args[1] == "owner" { return run_user_owner(args[2], args[3], args[4]) }
         std.sys.Stdio.write_out(USAGE)?
         2

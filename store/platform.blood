@@ -1,0 +1,289 @@
+namespace lekhapoth.store
+
+// What the super-admin console reads and writes: in `control.db` the tenants,
+// hostnames, multi-tenant accounts and console sessions, and in a tenant's own
+// database the few things the console changes there.
+
+@derive(Eq, Show)
+pub struct TenantRow {
+    pub id: str,
+    pub name: str,
+    pub rating: lekhapoth.domain.Rating,
+    pub suspended: bool,
+    pub default_language: str,
+    pub quota_bytes: i64,
+}
+
+@derive(Eq, Show)
+pub struct Account {
+    pub id: str,
+    pub email: str,
+    pub display_name: str,
+    pub password_hash: str,
+    pub superadmin: bool,
+    pub active: bool,
+}
+
+pub struct FailedJob {
+    pub tenant: str,
+    pub kind: str,
+    pub attempts: i64,
+    pub error: str,
+}
+
+@derive(Copy)
+pub struct JobCounts {
+    pub queued: i64,
+    pub running: i64,
+    pub failed: i64,
+}
+
+priv const TENANT_COLUMNS: str = "id, name, rating, status, default_language, storage_quota_bytes"
+priv const ACCOUNT_COLUMNS: str = "a.id, a.email, a.display_name, a.password_hash, a.is_superadmin, a.status"
+
+priv fn tenants_from(rows: bsqlite.RowSet) -> Vec<TenantRow> fails { std.Malformed } {
+    let out: Vec<TenantRow> = []
+    let i: u64 = 0
+    while rows.cell(i, 0).is_some() {
+        out.push(TenantRow {
+            id: column(rows, i, 0)?, name: column(rows, i, 1)?, rating: stored_rating(column(rows, i, 2)?),
+            suspended: column(rows, i, 3)? == "suspended", default_language: column(rows, i, 4)?,
+            quota_bytes: number(rows, i, 5),
+        })
+        i += 1
+    }
+    out
+}
+
+pub fn all_tenants(mut db: bsqlite.Database) -> Vec<TenantRow> needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let rows = bsqlite.Database.query(mut db, "SELECT $TENANT_COLUMNS FROM tenants ORDER BY id")?
+    tenants_from(rows)?
+}
+
+pub fn tenant_row(mut db: bsqlite.Database, id: str) -> Option<TenantRow> needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    for one in all_tenants(mut db)? {
+        if one.id == id { return .Some(one.clone()) }
+    }
+    .None
+}
+
+pub fn set_tenant_suspended(mut db: bsqlite.Database, id: str, suspended: bool) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let params: Vec<bsqlite.OwnedVal> = [text(if suspended { "suspended" } else { "active" }), text(id)]
+    let _ = bsqlite.Database.exec_params(mut db, "UPDATE tenants SET status = ? WHERE id = ?", params.view_of())?
+}
+
+pub fn set_tenant_rating(mut db: bsqlite.Database, id: str, rating: lekhapoth.domain.Rating) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let params: Vec<bsqlite.OwnedVal> = [text(lekhapoth.domain.Rating.code(rating)), text(id)]
+    let _ = bsqlite.Database.exec_params(mut db, "UPDATE tenants SET rating = ? WHERE id = ?", params.view_of())?
+}
+
+pub fn set_tenant_quota(mut db: bsqlite.Database, id: str, bytes: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let params: Vec<bsqlite.OwnedVal> = [.Int(bytes), text(id)]
+    let _ = bsqlite.Database.exec_params(mut db, "UPDATE tenants SET storage_quota_bytes = ? WHERE id = ?", params.view_of())?
+}
+
+pub fn hosts_of(mut db: bsqlite.Database, tenant_id: str) -> Vec<str> needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let params: Vec<bsqlite.OwnedVal> = [text(tenant_id)]
+    let rows = bsqlite.Database.query_params(mut db, "SELECT hostname FROM hosts WHERE tenant_id = ? ORDER BY hostname", params.view_of())?
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while rows.cell(i, 0).is_some() {
+        out.push(column(rows, i, 0)?)
+        i += 1
+    }
+    out
+}
+
+pub fn remove_host(mut db: bsqlite.Database, hostname: str, tenant_id: str) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let params: Vec<bsqlite.OwnedVal> = [text(hostname), text(tenant_id)]
+    let _ = bsqlite.Database.exec_params(mut db, "DELETE FROM hosts WHERE hostname = ? AND tenant_id = ?", params.view_of())?
+}
+
+priv fn accounts_from(rows: bsqlite.RowSet) -> Vec<Account> fails { std.Malformed } {
+    let out: Vec<Account> = []
+    let i: u64 = 0
+    while rows.cell(i, 0).is_some() {
+        out.push(Account {
+            id: column(rows, i, 0)?, email: column(rows, i, 1)?, display_name: column(rows, i, 2)?,
+            password_hash: column(rows, i, 3)?, superadmin: number(rows, i, 4) == 1, active: column(rows, i, 5)? == "active",
+        })
+        i += 1
+    }
+    out
+}
+
+pub fn all_accounts(mut db: bsqlite.Database) -> Vec<Account> needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let rows = bsqlite.Database.query(mut db, "SELECT $ACCOUNT_COLUMNS FROM accounts a ORDER BY a.email")?
+    accounts_from(rows)?
+}
+
+priv fn one_account(mut db: bsqlite.Database, where_clause: str, value: str) -> Option<Account> needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let params: Vec<bsqlite.OwnedVal> = [text(value)]
+    let rows = bsqlite.Database.query_params(mut db, "SELECT $ACCOUNT_COLUMNS FROM accounts a WHERE $where_clause", params.view_of())?
+    let found = accounts_from(rows)?
+    if found.is_empty() { return .None }
+    .Some(found[0].clone())
+}
+
+pub fn account_by_email(mut db: bsqlite.Database, email: str) -> Option<Account> needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    one_account(mut db, "a.email = ?", email)?
+}
+
+pub fn account_by_id(mut db: bsqlite.Database, id: str) -> Option<Account> needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    one_account(mut db, "a.id = ?", id)?
+}
+
+/// `false` when the address already has an account.
+pub fn add_account(mut db: bsqlite.Database, id: str, email: str, name: str, password_hash: str, superadmin: bool, now_ms: i64) -> bool needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    if account_by_email(mut db, email)?.is_some() { return false }
+    let params: Vec<bsqlite.OwnedVal> = [text(id), text(email), text(password_hash), text(name), .Int(if superadmin { 1 } else { 0 }), .Int(now_ms)]
+    let _ = bsqlite.Database.exec_params(mut db, "INSERT INTO accounts (id, email, password_hash, display_name, is_superadmin, created_at) VALUES (?, ?, ?, ?, ?, ?)", params.view_of())?
+    true
+}
+
+pub fn set_account_password(mut db: bsqlite.Database, id: str, password_hash: str) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let params: Vec<bsqlite.OwnedVal> = [text(password_hash), text(id)]
+    let _ = bsqlite.Database.exec_params(mut db, "UPDATE accounts SET password_hash = ? WHERE id = ?", params.view_of())?
+}
+
+pub fn make_superadmin(mut db: bsqlite.Database, id: str) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let params: Vec<bsqlite.OwnedVal> = [text(id)]
+    let _ = bsqlite.Database.exec_params(mut db, "UPDATE accounts SET is_superadmin = 1, status = 'active' WHERE id = ?", params.view_of())?
+}
+
+/// Creates a super-admin, or makes the account with this address one. Its old
+/// password and console sessions stop working.
+pub fn save_superadmin(mut db: bsqlite.Database, id: str, email: str, password_hash: str, now_ms: i64) needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    if account_by_email(mut db, email)? is .Some(held) {
+        make_superadmin(mut db, held.id)?
+        set_account_password(mut db, held.id, password_hash)?
+        end_console_sessions(mut db, held.id)?
+        return
+    }
+    let parts = email.split("@")
+    let _ = add_account(mut db, id, email, parts[0], password_hash, true, now_ms)?
+}
+
+pub fn set_account_active(mut db: bsqlite.Database, id: str, active: bool) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let params: Vec<bsqlite.OwnedVal> = [text(if active { "active" } else { "suspended" }), text(id)]
+    let _ = bsqlite.Database.exec_params(mut db, "UPDATE accounts SET status = ? WHERE id = ?", params.view_of())?
+}
+
+/// The tenants an account may sign in to.
+pub fn memberships_of(mut db: bsqlite.Database, account_id: str) -> Vec<str> needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let params: Vec<bsqlite.OwnedVal> = [text(account_id)]
+    let rows = bsqlite.Database.query_params(mut db, "SELECT tenant_id FROM memberships WHERE account_id = ? ORDER BY tenant_id", params.view_of())?
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while rows.cell(i, 0).is_some() {
+        out.push(column(rows, i, 0)?)
+        i += 1
+    }
+    out
+}
+
+pub fn add_membership(mut db: bsqlite.Database, account_id: str, tenant_id: str, now_ms: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let params: Vec<bsqlite.OwnedVal> = [text(account_id), text(tenant_id), .Int(now_ms)]
+    let _ = bsqlite.Database.exec_params(mut db, "INSERT INTO memberships (account_id, tenant_id, created_at) VALUES (?, ?, ?) ON CONFLICT (account_id, tenant_id) DO NOTHING", params.view_of())?
+}
+
+pub fn start_console_session(mut db: bsqlite.Database, token_hash: str, account_id: str, now_ms: i64, expires_ms: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let old: Vec<bsqlite.OwnedVal> = [.Int(now_ms)]
+    let _ = bsqlite.Database.exec_params(mut db, "DELETE FROM console_sessions WHERE expires_at <= ?", old.view_of())?
+    let params: Vec<bsqlite.OwnedVal> = [text(token_hash), text(account_id), .Int(now_ms), .Int(expires_ms)]
+    let _ = bsqlite.Database.exec_params(mut db, "INSERT INTO console_sessions (token_hash, account_id, issued_at, expires_at) VALUES (?, ?, ?, ?)", params.view_of())?
+}
+
+/// The super-admin a live console session belongs to.
+pub fn console_account(mut db: bsqlite.Database, token_hash: str, now_ms: i64) -> Option<Account> needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let params: Vec<bsqlite.OwnedVal> = [text(token_hash), .Int(now_ms)]
+    let rows = bsqlite.Database.query_params(mut db, "SELECT $ACCOUNT_COLUMNS FROM console_sessions s JOIN accounts a ON a.id = s.account_id WHERE s.token_hash = ? AND s.expires_at > ? AND a.is_superadmin = 1 AND a.status = 'active'", params.view_of())?
+    let found = accounts_from(rows)?
+    if found.is_empty() { return .None }
+    .Some(found[0].clone())
+}
+
+pub fn end_console_session(mut db: bsqlite.Database, token_hash: str) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let params: Vec<bsqlite.OwnedVal> = [text(token_hash)]
+    let _ = bsqlite.Database.exec_params(mut db, "DELETE FROM console_sessions WHERE token_hash = ?", params.view_of())?
+}
+
+pub fn end_console_sessions(mut db: bsqlite.Database, account_id: str) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let params: Vec<bsqlite.OwnedVal> = [text(account_id)]
+    let _ = bsqlite.Database.exec_params(mut db, "DELETE FROM console_sessions WHERE account_id = ?", params.view_of())?
+}
+
+pub fn job_counts(mut db: bsqlite.Database) -> JobCounts needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = bsqlite.Database.query(mut db, "SELECT COALESCE(SUM(status = 'queued'), 0), COALESCE(SUM(status = 'running'), 0), COALESCE(SUM(status = 'failed'), 0) FROM jobs")?
+    JobCounts { queued: number(rows, 0, 0), running: number(rows, 0, 1), failed: number(rows, 0, 2) }
+}
+
+pub fn failed_jobs(mut db: bsqlite.Database, limit: i64) -> Vec<FailedJob> needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let params: Vec<bsqlite.OwnedVal> = [.Int(limit)]
+    let rows = bsqlite.Database.query_params(mut db, "SELECT tenant_id, kind, attempts, error FROM jobs WHERE status = 'failed' ORDER BY id DESC LIMIT ?", params.view_of())?
+    let out: Vec<FailedJob> = []
+    let i: u64 = 0
+    while rows.cell(i, 0).is_some() || rows.cell(i, 1).is_some() {
+        out.push(FailedJob { tenant: column(rows, i, 0)?, kind: column(rows, i, 1)?, attempts: number(rows, i, 2), error: column(rows, i, 3)? })
+        i += 1
+    }
+    out
+}
+
+// In a tenant's own database.
+
+priv fn counted(mut db: bsqlite.Database, sql: str) -> i64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = bsqlite.Database.query(mut db, sql)?
+    number(rows, 0, 0)
+}
+
+/// Adult series and items, drafts and removed ones included: each would be
+/// served unmarked if the tenant became general.
+pub fn adult_rows(mut db: bsqlite.Database) -> i64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    counted(mut db, "SELECT COUNT(*) FROM content_items WHERE content_rating = 'adult'")? + counted(mut db, "SELECT COUNT(*) FROM collections WHERE content_rating = 'adult'")?
+}
+
+pub fn reader_count(mut db: bsqlite.Database) -> i64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    counted(mut db, "SELECT COUNT(*) FROM users WHERE status <> 'deleted'")?
+}
+
+pub fn item_count(mut db: bsqlite.Database) -> i64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    counted(mut db, "SELECT COUNT(*) FROM content_items WHERE deleted_at IS NULL")?
+}
+
+/// The addresses of the tenant's owners.
+pub fn owner_emails(mut db: bsqlite.Database) -> Vec<str> needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let params: Vec<bsqlite.OwnedVal> = [text(lekhapoth.domain.OWNER_ROLE)]
+    let rows = bsqlite.Database.query_params(mut db, "SELECT u.email FROM user_roles ur JOIN roles r ON r.id = ur.role_id JOIN users u ON u.id = ur.user_id WHERE r.name = ? AND u.status <> 'deleted' ORDER BY u.email", params.view_of())?
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while rows.cell(i, 0).is_some() {
+        out.push(column(rows, i, 0)?)
+        i += 1
+    }
+    out
+}
+
+/// The tenant's user that signs in with this account.
+pub fn account_user(mut db: bsqlite.Database, account_id: str) -> Option<User> needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let params: Vec<bsqlite.OwnedVal> = [text(account_id)]
+    let rows = bsqlite.Database.query_params(mut db, "SELECT $USER_COLUMNS FROM users u WHERE u.account_id = ?", params.view_of())?
+    user_of(rows)?
+}
+
+/// A user whose password is kept on the account, not here.
+pub fn add_account_user(mut db: bsqlite.Database, id: str, account_id: str, email: str, name: str, now_ms: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let params: Vec<bsqlite.OwnedVal> = [text(id), text(account_id), text(email), text(name), .Int(now_ms), .Int(now_ms)]
+    let _ = bsqlite.Database.exec_params(mut db, "INSERT INTO users (id, account_id, email, display_name, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)", params.view_of())?
+}
+
+/// Hands a local user to an account: the local password stops working.
+pub fn link_account(mut db: bsqlite.Database, user_id: str, account_id: str, now_ms: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let params: Vec<bsqlite.OwnedVal> = [text(account_id), .Int(now_ms), text(user_id)]
+    let _ = bsqlite.Database.exec_params(mut db, "UPDATE users SET account_id = ?, password_hash = NULL, updated_at = ? WHERE id = ?", params.view_of())?
+}
+
+pub fn revoke_sessions(mut db: bsqlite.Database, user_id: str, now_ms: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let params: Vec<bsqlite.OwnedVal> = [.Int(now_ms), text(user_id)]
+    let _ = bsqlite.Database.exec_params(mut db, "UPDATE refresh_tokens SET revoked_at = ?, revoked_reason = 'admin' WHERE user_id = ? AND revoked_at IS NULL", params.view_of())?
+}

@@ -54,13 +54,13 @@ test "migrations run once, roll back on error and refuse a newer database" {
         migrate(mut db, control_migrations().view_of())?
         add_tenant(mut db, org("kept", .Adult), 1)?
         migrate(mut db, control_migrations().view_of())?
-        assert version(mut db)? == 1
+        assert version(mut db)? == 2
 
         let broken = control_migrations()
         broken.push("CREATE TABLE half (id INTEGER); CREATE TABLE tenants (id INTEGER)")
         let broke: Option<()> = try migrate(mut db, broken.view_of())
         assert broke.is_none()
-        assert version(mut db)? == 1
+        assert version(mut db)? == 2
         assert bsqlite.Database.query(mut db, "SELECT name FROM sqlite_master WHERE name = 'half'")?.is_empty()
 
         let none: Vec<str> = []
