@@ -1,0 +1,14 @@
+namespace lekhapoth.store
+
+test "queries become at most eight distinct lower-case words" {
+    assert search_terms("  Nodi   nodi গল্প ") == ["nodi", "গল্প"]
+    assert search_terms("a b c d e f g h i j").len() == MAX_TERMS
+    assert search_terms("   ").is_empty()
+}
+
+test "an excerpt surrounds the match without splitting a character" {
+    let body = "${"ক".repeat(300)} নদী ${"খ".repeat(300)}"
+    let cut = excerpt(body, ["নদী"])
+    assert cut.contains("নদী") && cut.starts_with("…") && cut.ends_with("…") && cut.len() < 520
+    assert excerpt("short", ["absent"]) == "short"
+}
