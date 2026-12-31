@@ -1,0 +1,40 @@
+namespace lekhapoth.domain
+
+/// Stops one form from making a row for every word of a chapter.
+pub const MAX_TAGS: u64 = 30
+
+/// Trimmed, with every run of white space as one `-`: the old site's rule, so
+/// that imported tags and typed ones are the same tags.
+pub fn normalize_tag(tag: str) -> str {
+    let out = ""
+    let gap = false
+    for c in normalize(tag).chars() {
+        if std.text.is_whitespace(c) {
+            gap = true
+        } else {
+            if gap && !out.is_empty() { out.push("-") }
+            gap = false
+            std.text.push_char(mut out, c)
+        }
+    }
+    out
+}
+
+/// The tags of a comma separated field, without blanks or repeats.
+pub fn parse_tags(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in text.split(",") {
+        let tag = normalize_tag(part.clone())
+        if tag.is_empty() || tag.len() > 120 || out.contains(tag) { continue }
+        out.push(tag)
+        if out.len() == MAX_TAGS { break }
+    }
+    out
+}
+
+test "tags are trimmed, joined with hyphens and not repeated" {
+    let tags = parse_tags("  love  story , love-story,, গল্প ,x")
+    assert tags.len() == 3
+    assert tags[0] == "love-story"
+    assert tags[1] == "গল্প"
+}

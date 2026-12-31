@@ -18,6 +18,11 @@ pub fn admin_home_content(lang: lekhapoth.i18n.Lang, actor: lekhapoth.domain.Act
     let b = html.Buffer.new()
     b.element("h1", [], t(lang, .Admin))
     b.open("ul", [])
+    if works_on_content(actor) {
+        b.open("li", [])
+        anchor(mut b, "${base(lang)}/admin/content", "", t(lang, .Content))
+        b.close("li")
+    }
     if lekhapoth.domain.can(actor, "user.manage") {
         b.open("li", [])
         anchor(mut b, "${base(lang)}/admin/users", "", t(lang, .Users))

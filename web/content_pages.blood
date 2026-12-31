@@ -1,0 +1,262 @@
+namespace lekhapoth.web
+
+// The content screens of the admin: the list and the editor.
+
+/// What the editor's fields hold, saved or not.
+pub struct Draft {
+    pub id: str,
+    pub title: str,
+    pub collection_id: str,
+    pub body: str,
+    pub synopsis: str,
+    pub tags: str,
+    pub status: str,
+    pub visibility: str,
+    pub language: str,
+    pub adult: bool,
+    /// The `datetime-local` value, empty for now.
+    pub publish_at: str,
+    pub note: str,
+}
+
+/// What the actor may do on the editor's page.
+@derive(Copy)
+pub struct Allowed {
+    pub save: bool,
+    pub publish: bool,
+    pub take_down: bool,
+    pub restore: bool,
+}
+
+/// One entry of a drop-down list.
+priv struct Pick {
+    value: str,
+    label: str,
+}
+
+priv fn pick(lang: lekhapoth.i18n.Lang, value: str, msg: lekhapoth.i18n.Msg) -> Pick {
+    Pick { value: value.clone(), label: t(lang, msg) }
+}
+
+/// A drop-down list. `html.Buffer` writes a `select` only as a whole element.
+priv fn select_field(mut b: html.Buffer, name: str, label: str, picks: Vec<Pick>, chosen: str) {
+    b.element_with("select", { mut tag =>
+        tag.attr("name", name)
+        tag.attr("aria-label", label)
+    }, { mut inner =>
+        for p in picks {
+            if p.value == chosen {
+                inner.element("option", [("value", p.value.clone()), ("selected", "selected")], p.label)
+            } else {
+                inner.element("option", [("value", p.value.clone())], p.label)
+            }
+        }
+    })
+}
+
+/// The series list, with `any` as the choice of none when given.
+priv fn series_field(mut b: html.Buffer, lang: lekhapoth.i18n.Lang, series: Vec<lekhapoth.store.Choice>, chosen: str, any: str) {
+    let picks: Vec<Pick> = []
+    if !any.is_empty() { picks.push(Pick { value: "", label: any.clone() }) }
+    for s in series { picks.push(Pick { value: s.id.clone(), label: s.name.clone() }) }
+    select_field(mut b, "collection", t(lang, .Series), picks, chosen)
+}
+
+priv fn state_name(lang: lekhapoth.i18n.Lang, row: lekhapoth.store.ContentRow, now_ms: i64) -> str {
+    let msg: lekhapoth.i18n.Msg = if row.removed {
+        .Removed
+    } else if row.status == "draft" {
+        .Draft
+    } else if row.status == "archived" {
+        .Archived
+    } else if row.published_at > now_ms {
+        .Scheduled
+    } else {
+        .Published
+    }
+    t(lang, msg)
+}
+
+/// The list: a filter, then the items inside the form of the bulk actions.
+/// `editable` is in the order of `rows`.
+pub fn content_list_content(lang: lekhapoth.i18n.Lang, rows: Vec<lekhapoth.store.ContentRow>, editable: Vec<bool>, series: Vec<lekhapoth.store.Choice>, filter: lekhapoth.store.ContentFilter, number: u64, more: bool, notice: str, create: bool, now_ms: i64) -> str {
+    let b = html.Buffer.new()
+    b.element("h1", [], t(lang, .Content))
+    if !notice.is_empty() { b.element("p", [("class", "problem")], notice) }
+    if create {
+        b.open("p", [])
+        anchor(mut b, "${base(lang)}/admin/edit", "button primary", t(lang, .NewItem))
+        b.close("p")
+    }
+    b.open("form", [("class", "filters"), ("method", "get"), ("action", "${base(lang)}/admin/content")])
+    b.void_element("input", [("type", "search"), ("name", "q"), ("value", filter.words.clone()), ("maxlength", "200"), ("aria-label", t(lang, .Search))])
+    let states: Vec<Pick> = [
+        pick(lang, "", .AllStates), pick(lang, "draft", .Draft), pick(lang, "published", .Published),
+        pick(lang, "scheduled", .Scheduled), pick(lang, "archived", .Archived), pick(lang, "removed", .Removed),
+    ]
+    select_field(mut b, "state", t(lang, .Status), states, filter.state)
+    series_field(mut b, lang, series, filter.collection_id, t(lang, .Series))
+    b.element("button", [("class", "button"), ("type", "submit")], t(lang, .Search))
+    b.close("form")
+    if rows.is_empty() {
+        b.element("p", [("class", "meta")], t(lang, .NothingHere))
+        return b.to_str()
+    }
+    // A series is listed in its reading order, which can then be changed.
+    let ordering = !filter.collection_id.is_empty()
+    b.open("form", [("method", "post"), ("action", "${base(lang)}/admin/content")])
+    b.open("ul", [("class", "rows")])
+    for i in 0..rows.len() {
+        let row = rows[i].clone()
+        b.open("li", [])
+        b.void_element("input", [("type", "checkbox"), ("name", "s_${row.id}"), ("aria-label", row.title.clone())])
+        b.open("div", [])
+        if editable[i] {
+            anchor(mut b, "${base(lang)}/admin/edit?id=${encoded(row.id)}", "", row.title)
+        } else {
+            b.element("span", [], row.title)
+        }
+        b.element("p", [("class", "meta")], "${state_name(lang, row, now_ms)} · ${row.collection} · ${lekhapoth.i18n.date(lang, row.published_at)}")
+        b.close("div")
+        if ordering {
+            b.void_element("input", [("type", "number"), ("class", "order"), ("name", "order_${row.id}"), ("value", "${row.order_index}"), ("aria-label", t(lang, .Order))])
+        }
+        b.close("li")
+    }
+    b.close("ul")
+    b.open("div", [("class", "filters")])
+    let actions: Vec<Pick> = [
+        pick(lang, "publish", .Publish), pick(lang, "unpublish", .Unpublish), pick(lang, "retag", .Retag),
+        pick(lang, "move", .MoveToSeries), pick(lang, "remove", .TakeDown),
+    ]
+    if ordering { actions.push(pick(lang, "reorder", .SaveOrder)) }
+    select_field(mut b, "action", t(lang, .Action), actions, "")
+    b.void_element("input", [("type", "text"), ("name", "tags"), ("placeholder", t(lang, .TagsHint)), ("aria-label", t(lang, .TagsHint))])
+    series_field(mut b, lang, series, "", t(lang, .Series))
+    b.element("button", [("class", "button primary"), ("type", "submit")], t(lang, .Apply))
+    b.close("div")
+    b.close("form")
+    if number > 1 || more {
+        let kept = "q=${encoded(filter.words)}&state=${encoded(filter.state)}&collection=${encoded(filter.collection_id)}"
+        b.open("nav", [("class", "pager")])
+        if number > 1 {
+            anchor(mut b, "${base(lang)}/admin/content?$kept&page=${number - 1}", "button", t(lang, .PreviousPage))
+        }
+        if more {
+            anchor(mut b, "${base(lang)}/admin/content?$kept&page=${number + 1}", "button", t(lang, .NextPage))
+        }
+        b.close("nav")
+    }
+    b.to_str()
+}
+
+priv fn text_field(mut b: html.Buffer, label: str, kind: str, name: str, value: str) {
+    b.open("label", [])
+    b.text(label)
+    b.void_element("input", [("type", kind.clone()), ("name", name.clone()), ("value", value.clone())])
+    b.close("label")
+}
+
+priv fn area_field(mut b: html.Buffer, label: str, name: str, rows: str, value: str) {
+    b.open("label", [])
+    b.text(label)
+    // The parser drops one line break after the tag; this one is that one.
+    b.element("textarea", [("name", name.clone()), ("rows", rows.clone())], "\n$value")
+    b.close("label")
+}
+
+priv fn button(mut b: html.Buffer, action: str, class: str, label: str) {
+    b.element("button", [("class", class.clone()), ("type", "submit"), ("name", "action"), ("value", action.clone())], label)
+}
+
+/// The editor of one item. `preview` is shown above the fields; `adult_allowed`
+/// says whether the tenant may hold adult content.
+pub fn editor_content(lang: lekhapoth.i18n.Lang, draft: Draft, series: Vec<lekhapoth.store.Choice>, allowed: Allowed, adult_allowed: bool, preview: str, problem: str, revisions: Vec<lekhapoth.store.Revision>) -> str {
+    let b = html.Buffer.new()
+    b.open("p", [("class", "meta")])
+    anchor(mut b, "${base(lang)}/admin/content", "", t(lang, .Content))
+    b.close("p")
+    b.element("h1", [], t(lang, if draft.id.is_empty() { .NewItem } else { .EditItem }))
+    if !problem.is_empty() { b.element("p", [("class", "problem"), ("role", "alert")], problem) }
+    if !preview.is_empty() {
+        b.open("section", [("class", "preview")])
+        b.element("h2", [], t(lang, .Preview))
+        b.open("div", [("class", "prose"), ("lang", draft.language.clone())])
+        b.raw_trusted(rendered(preview, "markdown"))
+        b.close("div")
+        b.close("section")
+    }
+    let action = "${base(lang)}/admin/edit"
+    if allowed.save {
+        b.open("form", [("class", "account editor"), ("method", "post"), ("action", action.clone())])
+        if !draft.id.is_empty() { hidden_field(mut b, "id", draft.id) }
+        text_field(mut b, t(lang, .ItemTitle), "text", "title", draft.title)
+        b.open("label", [])
+        b.text(t(lang, .Series))
+        series_field(mut b, lang, series, draft.collection_id, "")
+        b.close("label")
+        area_field(mut b, t(lang, .Body), "body", "20", draft.body)
+        area_field(mut b, t(lang, .Synopsis), "synopsis", "3", draft.synopsis)
+        text_field(mut b, t(lang, .TagsHint), "text", "tags", draft.tags)
+        b.open("label", [])
+        b.text(t(lang, .Status))
+        let statuses: Vec<Pick> = [pick(lang, "draft", .Draft)]
+        if allowed.publish { statuses.push(pick(lang, "published", .Published)) }
+        statuses.push(pick(lang, "archived", .Archived))
+        select_field(mut b, "status", t(lang, .Status), statuses, draft.status)
+        b.close("label")
+        if allowed.publish { text_field(mut b, t(lang, .PublishAt), "datetime-local", "publish_at", draft.publish_at) }
+        b.open("label", [])
+        b.text(t(lang, .Visibility))
+        let seen: Vec<Pick> = [pick(lang, "public", .Public), pick(lang, "unlisted", .Unlisted), pick(lang, "private", .Private)]
+        select_field(mut b, "visibility", t(lang, .Visibility), seen, draft.visibility)
+        b.close("label")
+        b.open("label", [])
+        b.text(t(lang, .LanguageField))
+        let languages: Vec<Pick> = [Pick { value: "bn", label: lekhapoth.i18n.Lang.name(.Bn) }, Pick { value: "en", label: lekhapoth.i18n.Lang.name(.En) }]
+        select_field(mut b, "language", t(lang, .LanguageField), languages, draft.language)
+        b.close("label")
+        if adult_allowed || draft.adult {
+            b.open("label", [("class", "tick")])
+            if draft.adult {
+                b.void_element("input", [("type", "checkbox"), ("name", "adult"), ("checked", "checked")])
+            } else {
+                b.void_element("input", [("type", "checkbox"), ("name", "adult")])
+            }
+            b.text(t(lang, .AdultContent))
+            b.close("label")
+        }
+        text_field(mut b, t(lang, .ChangeNote), "text", "note", draft.note)
+        b.open("div", [("class", "actions")])
+        button(mut b, "save", "button primary", t(lang, .Save))
+        button(mut b, "preview", "button", t(lang, .Preview))
+        b.close("div")
+        b.close("form")
+    }
+    if draft.id.is_empty() { return b.to_str() }
+    if allowed.take_down || allowed.restore {
+        b.open("form", [("class", "actions"), ("method", "post"), ("action", action.clone())])
+        hidden_field(mut b, "id", draft.id)
+        if allowed.take_down { button(mut b, "remove", "button", t(lang, .TakeDown)) }
+        if allowed.restore { button(mut b, "restore", "button primary", t(lang, .Restore)) }
+        b.close("form")
+    }
+    b.element("h2", [], t(lang, .Revisions))
+    if revisions.is_empty() { b.element("p", [("class", "meta")], t(lang, .NoRevisions)) }
+    for revision in revisions {
+        b.open("section", [("class", "person")])
+        b.element("h3", [], revision.title)
+        let words = "${lekhapoth.i18n.number(lang, revision.word_count)} ${t(lang, .Words)}"
+        let note = if revision.note.is_empty() { "" } else { " · ${revision.note}" }
+        b.element("p", [("class", "meta")], "${lekhapoth.i18n.date(lang, revision.revised_at)} · $words$note")
+        if allowed.save {
+            b.open("form", [("class", "inline"), ("method", "post"), ("action", action.clone())])
+            hidden_field(mut b, "id", draft.id)
+            hidden_field(mut b, "revision", revision.id)
+            button(mut b, "revert", "button", t(lang, .Revert))
+            b.close("form")
+        }
+        b.close("section")
+    }
+    b.to_str()
+}

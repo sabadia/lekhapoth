@@ -1,0 +1,364 @@
+namespace lekhapoth.web
+
+// Writing and managing items. Who may do what follows the old site: writing
+// needs `content.create` or `content.update`, another author's item needs
+// `content.update.any`, anything that puts an item before readers or takes it
+// back from them needs `content.publish`, and takedowns have their own two.
+
+/// A chapter is far longer than other forms: Bangla grows about ninefold when
+/// a form encodes it.
+pub const EDITOR_FORM_BYTES: u64 = 4_194_304
+
+priv const TITLE_MAX: u64 = 1_000
+priv const BULK_MAX: u64 = 100
+priv const REVISIONS_SHOWN: u64 = 20
+
+/// Whether the actor has anything to do with content.
+pub fn works_on_content(actor: lekhapoth.domain.Actor) -> bool {
+    for code in ["content.create", "content.update", "content.update.any", "content.publish", "content.takedown", "content.restore"] {
+        if lekhapoth.domain.can(actor, code) { return true }
+    }
+    false
+}
+
+priv fn may_edit(actor: lekhapoth.domain.Actor, created_by: str) -> bool {
+    if lekhapoth.domain.can(actor, "content.update.any") { return true }
+    lekhapoth.domain.can(actor, "content.update") && !created_by.is_empty() && created_by == actor.user_id
+}
+
+priv fn may_open(actor: lekhapoth.domain.Actor, row: lekhapoth.store.ContentRow) -> bool {
+    may_edit(actor, row.created_by) || lekhapoth.domain.can(actor, "content.takedown") || lekhapoth.domain.can(actor, "content.restore")
+}
+
+/// What one request to a content screen ends in.
+pub enum Screen {
+    /// Answered as if the page did not exist.
+    Missing,
+    /// A change the rules do not allow.
+    Forbidden,
+    Show { status: u16, content: str },
+    /// The change is made; where the browser goes next, after the language.
+    Done { to: str },
+}
+
+priv fn allowed_on(actor: lekhapoth.domain.Actor, row: Option<lekhapoth.store.ContentRow>) -> Allowed {
+    let publish = lekhapoth.domain.can(actor, "content.publish")
+    match row {
+        .None => Allowed { save: lekhapoth.domain.can(actor, "content.create"), publish, take_down: false, restore: false }
+        .Some(item) => {
+            // A published item is changed only by someone who may publish.
+            let writable = !item.removed && may_edit(actor, item.created_by) && (publish || item.status != "published")
+            Allowed {
+                save: writable, publish,
+                take_down: !item.removed && lekhapoth.domain.can(actor, "content.takedown"),
+                restore: item.removed && lekhapoth.domain.can(actor, "content.restore"),
+            }
+        }
+    }
+}
+
+priv fn stored_draft(mut db: bsqlite.Database, item: lekhapoth.store.Item, now_ms: i64) -> Draft needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let dated = item.status == "published" || item.published_at > now_ms
+    Draft {
+        id: item.id.clone(), title: item.title.clone(), collection_id: item.collection_id.clone(), body: item.body.clone(),
+        synopsis: item.synopsis.clone(), tags: std.text.join(lekhapoth.store.item_tags(mut db, item.id)?, ", "),
+        status: item.status.clone(), visibility: item.visibility.clone(), language: item.language.clone(), adult: item.adult,
+        publish_at: if dated { lekhapoth.i18n.local_input(item.published_at) } else { "" }, note: "",
+    }
+}
+
+priv fn editor_screen(mut db: bsqlite.Database, lang: lekhapoth.i18n.Lang, rating: lekhapoth.domain.Rating, actor: lekhapoth.domain.Actor, status: u16, draft: Draft, preview: str, problem: str) -> Screen needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let row: Option<lekhapoth.store.ContentRow> = if draft.id.is_empty() { .None } else { lekhapoth.store.content_row(mut db, draft.id)? }
+    let allowed = allowed_on(actor, row)
+    let revisions = lekhapoth.store.revisions(mut db, draft.id, REVISIONS_SHOWN)?
+    let series = lekhapoth.store.collection_choices(mut db)?
+    .Show { status, content: editor_content(lang, draft, series, allowed, rating == .Adult, preview, problem, revisions) }
+}
+
+/// The editor, empty or holding the item `id`.
+pub fn editor_page(mut db: bsqlite.Database, lang: lekhapoth.i18n.Lang, rating: lekhapoth.domain.Rating, actor: lekhapoth.domain.Actor, id: str, now_ms: i64) -> Screen needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    if id.is_empty() {
+        if !lekhapoth.domain.can(actor, "content.create") { return .Missing }
+        let draft = Draft {
+            id: "", title: "", collection_id: "", body: "", synopsis: "", tags: "", status: "draft",
+            visibility: "public", language: lekhapoth.i18n.Lang.code(lang), adult: rating == .Adult, publish_at: "", note: "",
+        }
+        return editor_screen(mut db, lang, rating, actor, 200, draft, "", "")?
+    }
+    let .Some(row) = lekhapoth.store.content_row(mut db, id)? else { return .Missing }
+    if !may_open(actor, row) { return .Missing }
+    let .Some(item) = lekhapoth.store.any_item(mut db, id)? else { return .Missing }
+    let draft = stored_draft(mut db, item, now_ms)?
+    editor_screen(mut db, lang, rating, actor, 200, draft, "", "")?
+}
+
+/// The list of items, filtered by the query.
+pub fn content_page(mut db: bsqlite.Database, lang: lekhapoth.i18n.Lang, actor: lekhapoth.domain.Actor, query: str, now_ms: i64) -> Screen needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let filter = lekhapoth.store.ContentFilter {
+        words: form_field(query, "q").trim().clone(),
+        state: form_field(query, "state"),
+        collection_id: form_field(query, "collection"),
+    }
+    let number = page_number(query)
+    let rows = lekhapoth.store.content_list(mut db, filter, now_ms, ADMIN_PER_PAGE + 1, (number - 1) * ADMIN_PER_PAGE)?
+    let more = rows.len() > ADMIN_PER_PAGE
+    let listed = if more { rows.slice(0, ADMIN_PER_PAGE) } else { rows.clone() }
+    let editable: Vec<bool> = []
+    for row in listed { editable.push(may_open(actor, row)) }
+    let changed = query_param(query, "done")
+    let skipped = query_param(query, "skipped")
+    let notice = if changed.is_empty() { "" } else {
+        "${lekhapoth.i18n.tr(lang, .Changed)}: ${lekhapoth.i18n.localize_digits(lang, changed)} · ${lekhapoth.i18n.tr(lang, .Skipped)}: ${lekhapoth.i18n.localize_digits(lang, skipped)}"
+    }
+    let series = lekhapoth.store.collection_choices(mut db)?
+    .Show { status: 200, content: content_list_content(lang, listed, editable, series, filter, number, more, notice, lekhapoth.domain.can(actor, "content.create"), now_ms) }
+}
+
+priv fn one_of(value: str, allowed: Vec<str>) -> str {
+    if allowed.contains(value.clone()) { value.clone() } else { allowed[0].clone() }
+}
+
+priv fn sent_draft(body: str) -> Draft {
+    let lines = body.replace("%0D%0A", "%0A")
+    Draft {
+        id: form_field(lines, "id"),
+        title: form_field(lines, "title").trim().clone(),
+        collection_id: form_field(lines, "collection"),
+        body: form_field(lines, "body"),
+        synopsis: form_field(lines, "synopsis").trim().clone(),
+        tags: form_field(lines, "tags"),
+        status: one_of(form_field(lines, "status"), ["draft", "published", "archived"]),
+        visibility: one_of(form_field(lines, "visibility"), ["public", "unlisted", "private"]),
+        language: one_of(form_field(lines, "language"), ["bn", "en"]),
+        adult: !form_field(lines, "adult").is_empty(),
+        publish_at: form_field(lines, "publish_at"),
+        note: form_field(lines, "note").trim().clone(),
+    }
+}
+
+/// The tags as typed, with a tag that was merged away replaced by where it went.
+priv fn current_tags(mut db: bsqlite.Database, typed: str) -> Vec<str> needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let out: Vec<str> = []
+    for tag in lekhapoth.domain.parse_tags(typed) {
+        let now = lekhapoth.store.renamed_tag(mut db, tag)? ?? tag.clone()
+        if !out.contains(now) { out.push(now.clone()) }
+    }
+    out
+}
+
+/// A synopsis that was taken from the body follows the body.
+priv fn synopsis_for(draft: Draft, before: Option<lekhapoth.store.Item>) -> str {
+    let derived = lekhapoth.domain.plain_synopsis(draft.body, lekhapoth.domain.SYNOPSIS_LENGTH)
+    if draft.synopsis.is_empty() { return derived }
+    if before is .Some(old) {
+        if draft.synopsis == old.synopsis && old.synopsis == lekhapoth.domain.plain_synopsis(old.body, lekhapoth.domain.SYNOPSIS_LENGTH) { return derived }
+    }
+    draft.synopsis.clone()
+}
+
+/// When the item goes before readers. The field has no seconds, so an unchanged
+/// field keeps the stored time.
+priv fn publish_time(draft: Draft, before: Option<lekhapoth.store.Item>, now_ms: i64) -> Option<i64> {
+    if draft.publish_at.is_empty() {
+        if before is .Some(old) {
+            if old.status == "published" || draft.status != "published" { return .Some(old.published_at) }
+        }
+        return .Some(now_ms)
+    }
+    if before is .Some(old) {
+        if draft.publish_at == lekhapoth.i18n.local_input(old.published_at) { return .Some(old.published_at) }
+    }
+    lekhapoth.i18n.parse_local_input(draft.publish_at)
+}
+
+/// Saves the editor's fields, or says what is wrong with them.
+priv fn save_draft(mut db: bsqlite.Database, lang: lekhapoth.i18n.Lang, rating: lekhapoth.domain.Rating, actor: lekhapoth.domain.Actor, draft: Draft, new_id: str, now_ms: i64) -> Screen needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let before: Option<lekhapoth.store.Item> = if draft.id.is_empty() { .None } else { lekhapoth.store.any_item(mut db, draft.id)? }
+    let row: Option<lekhapoth.store.ContentRow> = if draft.id.is_empty() { .None } else { lekhapoth.store.content_row(mut db, draft.id)? }
+    if !draft.id.is_empty() && row.is_none() { return .Missing }
+    let allowed = allowed_on(actor, row)
+    if !allowed.save || (draft.status == "published" && !allowed.publish) { return .Forbidden }
+
+    let series_ok = false
+    for s in lekhapoth.store.collection_choices(mut db)? {
+        if s.id == draft.collection_id { series_ok = true }
+    }
+    if draft.title.is_empty() || draft.title.len() > TITLE_MAX || !series_ok {
+        return editor_screen(mut db, lang, rating, actor, 400, draft, "", lekhapoth.i18n.tr(lang, .NeedTitle))?
+    }
+    // An imported video or gallery has no body and may stay without one.
+    let had_none = match before {
+        .Some(old) => old.body.is_empty()
+        .None => false
+    }
+    if draft.status == "published" && draft.body.trim().is_empty() && !had_none {
+        return editor_screen(mut db, lang, rating, actor, 400, draft, "", lekhapoth.i18n.tr(lang, .NeedBody))?
+    }
+    let .Some(published_at) = publish_time(draft, before, now_ms) else {
+        return editor_screen(mut db, lang, rating, actor, 400, draft, "", lekhapoth.i18n.tr(lang, .BadDate))?
+    }
+    if draft.adult && rating == .General {
+        return editor_screen(mut db, lang, rating, actor, 400, draft, "", lekhapoth.i18n.tr(lang, .AdultNotAllowed))?
+    }
+
+    let id = if draft.id.is_empty() { new_id.clone() } else { draft.id.clone() }
+    let slug = ""
+    let order_index: i64 = 0
+    let format = "markdown"
+    match before {
+        .Some(old) => {
+            // An address never changes once given.
+            slug = old.slug.clone()
+            order_index = old.order_index
+            format = old.body_format.clone()
+        }
+        .None => {
+            let base_slug = lekhapoth.domain.make_slug(draft.title, "chapter")
+            let taken = lekhapoth.store.item_slugs_like(mut db, base_slug)?
+            let free: Option<str> = try lekhapoth.domain.unique_slug(base_slug, { s => taken.contains(s) })
+            slug = free ?? id.clone()
+            // A new part goes to the end of its series.
+            for last in lekhapoth.store.content_list(mut db, lekhapoth.store.ContentFilter { words: "", state: "", collection_id: draft.collection_id.clone() }, now_ms, 5_000, 0)? {
+                order_index = std.num.max(order_index, last.order_index + 1)
+            }
+        }
+    }
+    let item = lekhapoth.store.Item {
+        id: id.clone(), collection_id: draft.collection_id.clone(), title: draft.title.clone(), slug, order_index,
+        synopsis: synopsis_for(draft, before), body: draft.body.clone(), body_format: format,
+        word_count: lekhapoth.domain.word_count(draft.body).to_i64(), status: draft.status.clone(),
+        visibility: draft.visibility.clone(), adult: draft.adult, language: draft.language.clone(), published_at,
+    }
+    if !draft.id.is_empty() { lekhapoth.store.keep_revision(mut db, "$new_id-r", id, draft.note, now_ms)? }
+    let saved: Option<()> = try lekhapoth.store.save_item(mut db, rating, item, now_ms)
+    if saved.is_none() {
+        return editor_screen(mut db, lang, rating, actor, 400, draft, "", lekhapoth.i18n.tr(lang, .AdultNotAllowed))?
+    }
+    if draft.id.is_empty() { lekhapoth.store.set_author(mut db, id, actor.user_id)? }
+    let tags = current_tags(mut db, draft.tags)?
+    lekhapoth.store.set_item_tags(mut db, id, tags)?
+    .Done { to: "/admin/edit?id=${encoded(id)}" }
+}
+
+priv fn revert(mut db: bsqlite.Database, lang: lekhapoth.i18n.Lang, rating: lekhapoth.domain.Rating, actor: lekhapoth.domain.Actor, id: str, revision_id: str, new_id: str, now_ms: i64) -> Screen needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed, std.json.Bad } {
+    let .Some(row) = lekhapoth.store.content_row(mut db, id)? else { return .Missing }
+    if !allowed_on(actor, .Some(row)).save { return .Forbidden }
+    let .Some(old) = lekhapoth.store.revision_of(mut db, id, revision_id)? else { return .Missing }
+    let .Some(item) = lekhapoth.store.any_item(mut db, id)? else { return .Missing }
+    let tags: Vec<str> = if old.tags.is_empty() { [] } else { std.json.decode<Vec<str>>(old.tags)? }
+    let back = lekhapoth.store.Item {
+        title: old.title.clone(), synopsis: old.synopsis.clone(), body: old.body.clone(), word_count: old.word_count,
+        ..item.clone()
+    }
+    // Kept first, so that going back can itself be undone.
+    lekhapoth.store.keep_revision(mut db, "$new_id-r", id, "revert", now_ms)?
+    let saved: Option<()> = try lekhapoth.store.save_item(mut db, rating, back, now_ms)
+    if saved.is_none() {
+        let draft = stored_draft(mut db, item, now_ms)?
+        return editor_screen(mut db, lang, rating, actor, 400, draft, "", lekhapoth.i18n.tr(lang, .AdultNotAllowed))?
+    }
+    lekhapoth.store.set_item_tags(mut db, id, tags)?
+    .Done { to: "/admin/edit?id=${encoded(id)}" }
+}
+
+/// A form posted by the editor.
+pub fn change_item(mut db: bsqlite.Database, lang: lekhapoth.i18n.Lang, rating: lekhapoth.domain.Rating, actor: lekhapoth.domain.Actor, body: str, new_id: str, now_ms: i64) -> Screen needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed, std.json.Bad } {
+    let action = form_field(body, "action")
+    let id = form_field(body, "id")
+    if action == "preview" {
+        let draft = sent_draft(body)
+        if !draft.id.is_empty() {
+            let .Some(row) = lekhapoth.store.content_row(mut db, draft.id)? else { return .Missing }
+            if !allowed_on(actor, .Some(row)).save { return .Forbidden }
+        } else if !lekhapoth.domain.can(actor, "content.create") {
+            return .Forbidden
+        }
+        return editor_screen(mut db, lang, rating, actor, 200, draft, draft.body, "")?
+    }
+    if action == "save" {
+        return save_draft(mut db, lang, rating, actor, sent_draft(body), new_id, now_ms)?
+    }
+    if action == "revert" {
+        return revert(mut db, lang, rating, actor, id, form_field(body, "revision"), new_id, now_ms)?
+    }
+    if action != "remove" && action != "restore" { return .Forbidden }
+    let .Some(row) = lekhapoth.store.content_row(mut db, id)? else { return .Missing }
+    let allowed = allowed_on(actor, .Some(row))
+    let may = if action == "remove" { allowed.take_down } else { allowed.restore }
+    if !may { return .Forbidden }
+    lekhapoth.store.set_removed(mut db, id, action == "remove", now_ms)?
+    .Done { to: "/admin/edit?id=${encoded(id)}" }
+}
+
+/// The ids ticked on the list.
+priv fn ticked_items(body: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for pair in body.split("&") {
+        if !pair.starts_with("s_") { continue }
+        let name = pair.split("=")
+        let id = name[0][2..name[0].len()].clone()
+        if !out.contains(id) && out.len() < BULK_MAX { out.push(id.clone()) }
+    }
+    out
+}
+
+/// One action on every ticked item. Items the actor may not change are skipped
+/// and counted, so one of another author's does not stop the rest.
+pub fn change_items(mut db: bsqlite.Database, rating: lekhapoth.domain.Rating, actor: lekhapoth.domain.Actor, body: str, new_id: str, now_ms: i64) -> Screen needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let action = form_field(body, "action")
+    let publish = lekhapoth.domain.can(actor, "content.publish")
+    if (action == "publish" || action == "unpublish") && !publish { return .Forbidden }
+    if action == "remove" && !lekhapoth.domain.can(actor, "content.takedown") { return .Forbidden }
+    let known: Vec<str> = ["publish", "unpublish", "retag", "move", "remove", "reorder"]
+    if !known.contains(action.clone()) { return .Forbidden }
+    let target = form_field(body, "collection")
+    if action == "move" {
+        let found = false
+        for s in lekhapoth.store.collection_choices(mut db)? {
+            if s.id == target { found = true }
+        }
+        if !found { return .Forbidden }
+    }
+    let tags = current_tags(mut db, form_field(body, "tags"))?
+    // Replacing every tag with none is more likely a slip than a wish.
+    if action == "retag" && tags.is_empty() { return .Forbidden }
+
+    let done: u64 = 0
+    let skipped: u64 = 0
+    let ids = ticked_items(body)
+    for i in 0..ids.len() {
+        let id = ids[i].clone()
+        let .Some(row) = lekhapoth.store.content_row(mut db, id)? else {
+            skipped += 1
+            continue
+        }
+        let writable = may_edit(actor, row.created_by) && (publish || row.status != "published")
+        let may = if action == "remove" { true } else { writable }
+        if row.removed || !may || (action == "publish" && row.adult && rating == .General) {
+            skipped += 1
+            continue
+        }
+        if action == "publish" {
+            lekhapoth.store.publish_item(mut db, id, now_ms)?
+        } else if action == "unpublish" {
+            lekhapoth.store.unpublish_item(mut db, id, now_ms)?
+        } else if action == "move" {
+            lekhapoth.store.move_item(mut db, id, target, now_ms)?
+        } else if action == "remove" {
+            lekhapoth.store.set_removed(mut db, id, true, now_ms)?
+        } else if action == "retag" {
+            lekhapoth.store.keep_revision(mut db, "$new_id-$i", id, "retag", now_ms)?
+            lekhapoth.store.set_item_tags(mut db, id, tags)?
+        } else {
+            let text = form_field(body, "order_$id")
+            let parsed: Option<i64> = try std.num.parse_i64(text)
+            let .Some(order) = parsed else {
+                skipped += 1
+                continue
+            }
+            lekhapoth.store.order_item(mut db, id, order, now_ms)?
+        }
+        done += 1
+    }
+    .Done { to: "/admin/content?done=$done&skipped=$skipped" }
+}

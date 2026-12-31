@@ -1,0 +1,26 @@
+schema_version: 1
+id: 01a2ccff-8c2b-7f57-bfb2-b4fef4052a3d
+status: draft
+created_at: '2026-12-31T16:47:09Z'
+updated_at: '2026-12-31T16:47:09Z'
+affirmed_at: null
+affirmed_by: null
+author:
+  kind: agent
+  name: null
+  tool: claude-code
+goal: Let staff write, preview, schedule, revise, take down and bulk-change content in the tenant admin, under the existing permissions, with a general tenant refusing adult items
+constraints: []
+rejected: []
+assumptions: []
+falsifier: ''
+evidence: []
+links:
+- path: web/content_admin.blood
+  start_line: null
+  end_line: null
+adr: null
+risks: []
+source:
+  kind: flags
+  ref: null

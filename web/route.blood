@@ -89,7 +89,7 @@ priv fn page_of(parts: Vec<str>) -> Option<Page> {
     if parts.len() != 2 { return .None }
     if first == "admin" {
         let section = parts[1].clone()
-        if section == "users" || section == "roles" || section == "moderation" || section == "audit" || is_settings_section(section) { return .Some(.Admin { section }) }
+        if section == "users" || section == "roles" || section == "moderation" || section == "audit" || section == "content" || section == "edit" || is_settings_section(section) { return .Some(.Admin { section }) }
         return .None
     }
     let .Some(name) = decoded(parts[1]) else { return .None }

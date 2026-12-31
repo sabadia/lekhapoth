@@ -28,7 +28,7 @@ priv fn section_permission(section: str) -> str {
 }
 
 /// A page of the admin. `section` is one the router knows.
-priv fn admin_page(mut db: bsqlite.Database, lang: lekhapoth.i18n.Lang, site: str, section: str, query: str, cookie: str, now_ms: i64) -> http.Response needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+priv fn admin_page(mut db: bsqlite.Database, lang: lekhapoth.i18n.Lang, rating: lekhapoth.domain.Rating, site: str, section: str, query: str, cookie: str, now_ms: i64) -> http.Response needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
     let admission = admit(mut db, cookie, section_permission(section), now_ms)?
     let actor = match admission {
         .SignedOut => return redirect("/${lekhapoth.i18n.Lang.code(lang)}/signin")
@@ -36,6 +36,14 @@ priv fn admin_page(mut db: bsqlite.Database, lang: lekhapoth.i18n.Lang, site: st
         .Admitted { actor } => actor.clone()
     }
     let title = lekhapoth.i18n.tr(lang, .Admin)
+    if section == "content" || section == "edit" {
+        if !works_on_content(actor) { return not_found(lang, site) }
+        let screen = if section == "content" { content_page(mut db, lang, actor, query, now_ms)? } else { editor_page(mut db, lang, rating, actor, query_param(query, "id"), now_ms)? }
+        return match screen {
+            .Show { status, content } => shown(status, lang, site, "/admin/$section", title, content)
+            _ => not_found(lang, site)
+        }
+    }
     let content = if section == "users" {
         let q = query_param(query, "q")
         let number = page_number(query)
@@ -199,10 +207,36 @@ priv fn administer(mut app: App, sent: Submission) -> Answer needs { std.sys.Fs,
     let .Show { lang, page } = target else { return answer(plain(404, "not found"), tenant.id, .Unmatched) }
     let .Admin { section } = page else { return answer(plain(404, "not found"), tenant.id, .Unmatched) }
     if !same_origin(sent.origin, sent.host) { return answer(plain(403, "forbidden"), tenant.id, .Admin) }
-    if section != "users" && section != "roles" && section != "moderation" && !is_settings_section(section) { return answer(plain(405, "method not allowed"), tenant.id, .Unmatched) }
+    if section != "users" && section != "roles" && section != "moderation" && section != "content" && section != "edit" && !is_settings_section(section) { return answer(plain(405, "method not allowed"), tenant.id, .Unmatched) }
     let now_ms = std.sys.Clock.wall().ns / 1_000_000
     let admission = admit(mut app.registry.sites[site], sent.cookie, section_permission(section), now_ms)?
     let .Admitted { actor } = admission else { return answer(plain(404, "not found"), tenant.id, .Admin) }
+    if section == "content" || section == "edit" {
+        if !works_on_content(actor) { return answer(plain(404, "not found"), tenant.id, .Admin) }
+        let rating = tenant.rating
+        let new_id = random_id()?
+        // Several statements make one change; a failure leaves none of them.
+        lekhapoth.store.begin_change(mut app.registry.sites[site])?
+        let screen = if section == "content" {
+            change_items(mut app.registry.sites[site], rating, actor, sent.body, new_id, now_ms)?
+        } else {
+            change_item(mut app.registry.sites[site], lang, rating, actor, sent.body, new_id, now_ms)?
+        }
+        lekhapoth.store.commit_change(mut app.registry.sites[site])?
+        return match screen {
+            .Done { to } => answer(signed_back("/${lekhapoth.i18n.Lang.code(lang)}$to"), tenant.id, .Admin)
+            .Missing => answer(plain(404, "not found"), tenant.id, .Admin)
+            .Forbidden => {
+                let name = lekhapoth.tenant.Registry.site_name(mut app.registry, tenant, site)?
+                let title = lekhapoth.i18n.tr(lang, .Admin)
+                answer(private(shown(403, lang, name, "/admin/$section", title, message_content(lang, title, lekhapoth.i18n.tr(lang, .NotAllowed)))), tenant.id, .Admin)
+            }
+            .Show { status, content } => {
+                let name = lekhapoth.tenant.Registry.site_name(mut app.registry, tenant, site)?
+                answer(private(shown(status, lang, name, "/admin/$section", lekhapoth.i18n.tr(lang, .Admin), content)), tenant.id, .Admin)
+            }
+        }
+    }
     let code = lekhapoth.i18n.Lang.code(lang)
     if is_settings_section(section) {
         if change_settings(mut app.registry.sites[site], section, sent.body, now_ms)? {
@@ -235,6 +269,18 @@ priv fn administer(mut app: App, sent: Submission) -> Answer needs { std.sys.Fs,
     answer(signed_back("/$code/admin/$section"), tenant.id, .Admin)
 }
 
+priv fn private(move response: http.Response) -> http.Response {
+    http.Response.with_header(move response, "cache-control", "private, no-store")
+}
+
+/// A change the database refused part way is dropped, so the connection is not
+/// left inside it.
+priv fn abandon(mut app: App, host: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Random } fails { bsqlite.Error, std.Malformed } {
+    let resolved = lekhapoth.tenant.Registry.resolve(mut app.registry, host)?
+    let .Active { site, .. } = resolved else { return }
+    lekhapoth.store.abandon_change(mut app.registry.sites[site])?
+}
+
 priv fn signed_back(location: str) -> http.Response {
     secured(http.Response.with_header(http.Response.text(303, ""), "location", location), "text/plain; charset=utf-8")
 }
@@ -243,6 +289,10 @@ priv fn signed_back(location: str) -> http.Response {
 pub fn admin_submit(app: std.sync.Shared<std.sync.Mutex<App>>, sent: Submission) -> Answer needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } {
     let done: Option<Answer> = std.sync.Shared.with_mutex(app, { mut a =>
         let got: Option<Answer> = try administer(mut a, sent)
+        if got.is_none() {
+            let dropped: Option<()> = try abandon(mut a, sent.host)
+            if dropped.is_none() { std.sys.Stdio.eprintln("admin change failed: could not roll back") }
+        }
         got
     })
     let .Some(answered) = done else {
