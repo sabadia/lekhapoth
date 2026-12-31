@@ -1,0 +1,61 @@
+namespace lekhapoth.web
+
+// The tenant's own recent log lines. Another tenant's, and those that belong
+// to none, are never listed.
+
+priv const SHOWN_LINES: u64 = 200
+priv const TAIL_BYTES: u64 = 262_144
+
+/// The newest first, from the server's file and the worker's.
+priv fn recent(dir: str, tenant: str, errors_only: bool) -> Vec<lekhapoth.observe.Entry> needs { std.sys.Fs } {
+    let served = lekhapoth.observe.parse(lekhapoth.observe.tail("$dir/serve.log", TAIL_BYTES))
+    let worked = lekhapoth.observe.parse(lekhapoth.observe.tail("$dir/worker.log", TAIL_BYTES))
+    let out: Vec<lekhapoth.observe.Entry> = []
+    let i = served.len()
+    let j = worked.len()
+    while (i > 0 || j > 0) && out.len() < SHOWN_LINES {
+        let from_server = j == 0 || (i > 0 && served[i - 1].ts_ms >= worked[j - 1].ts_ms)
+        let entry = if from_server { served[i - 1].clone() } else { worked[j - 1].clone() }
+        if from_server { i = i - 1 } else { j = j - 1 }
+        if entry.tenant == tenant && (!errors_only || entry.level == "error") { out.push(entry) }
+    }
+    out
+}
+
+priv fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+/// The time of day in UTC.
+priv fn clock_of(unix_ms: i64) -> str {
+    let s = (unix_ms / 1000) % 86_400
+    "${two(s / 3600)}:${two((s / 60) % 60)}:${two(s % 60)} UTC"
+}
+
+pub fn logs_content(lang: lekhapoth.i18n.Lang, entries: Vec<lekhapoth.observe.Entry>) -> str {
+    let b = html.Buffer.new()
+    b.element("h1", [], t(lang, .Logs))
+    b.open("p", [])
+    anchor(mut b, "${base(lang)}/admin/logs", "button", t(lang, .AllLines))
+    b.text(" ")
+    anchor(mut b, "${base(lang)}/admin/logs?level=error", "button", t(lang, .ErrorsOnly))
+    b.close("p")
+    if entries.is_empty() { b.element("p", [], t(lang, .NoEntries)) }
+    for e in entries {
+        b.open("section", [("class", "person")])
+        let what = if e.event == "job" { "job · ${e.kind} · ${e.attempt}" } else { "${e.status} · ${e.route}" }
+        b.element("p", [], if e.level == "error" { "$what · ${t(lang, .Failed)}" } else { what })
+        b.element("p", [("class", "meta")], "${lekhapoth.i18n.date(lang, e.ts_ms)} · ${clock_of(e.ts_ms)} · ${e.duration_ms} ms")
+        b.close("section")
+    }
+    b.to_str()
+}
+
+/// The log screen, behind `settings.manage`.
+priv fn logs_page(mut db: bsqlite.Database, lang: lekhapoth.i18n.Lang, site: str, tenant: str, dir: str, query: str, cookie: str, now_ms: i64) -> http.Response needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    match admit(mut db, cookie, "settings.manage", now_ms)? {
+        .SignedOut => return redirect("/${lekhapoth.i18n.Lang.code(lang)}/signin")
+        .Refused => return not_found(lang, site)
+        .Admitted { .. } => {}
+    }
+    let entries = recent(dir, tenant, query_param(query, "level") == "error")
+    shown(200, lang, site, "/admin/logs", t(lang, .Logs), logs_content(lang, entries))
+}

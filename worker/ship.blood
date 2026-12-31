@@ -1,0 +1,51 @@
+namespace lekhapoth.worker
+
+// Sends the log files to a collector over OTLP. The files stay the record: a
+// send that fails leaves its place to be tried again, and nothing here reaches
+// the server. How far each file was sent is kept beside it in `<name>.sent`.
+
+pub const LOGFIRE_URL: str = "https://logfire-us.pydantic.dev"
+
+/// Where to send, or `None` without `LOGFIRE_TOKEN`.
+pub fn export_config() -> Option<otel.http.Config> needs { std.sys.Env } {
+    let token = std.sys.Env.var("LOGFIRE_TOKEN") ?? ""
+    if token.trim().is_empty() { return .None }
+    let url = std.sys.Env.var("LOGFIRE_ENDPOINT") ?? LOGFIRE_URL
+    let headers: Vec<otel.Header> = [otel.Header { name: "authorization", value: std.Redacted.new(token.trim().clone()) }]
+    .Some(otel.http.Config { endpoint: .Base(url.clone()), headers: move headers, max_retries: 1 })
+}
+
+priv fn sent_to(mark: str) -> u64 needs { std.sys.Fs } {
+    let read: Option<str> = try std.sys.Fs.read_text(mark)
+    let .Some(text) = read else { return 0 }
+    let at: Option<u64> = try std.num.parse_u64(text.trim().clone())
+    at ?? 0
+}
+
+priv fn delivered(mut exporter: otel.http.Exporter, text: str) -> bool needs { http.Client, std.sys.Clock } {
+    let entries = lekhapoth.observe.parse(text)
+    if entries.is_empty() { return true }
+    let sent: Option<()> = try {
+        let _ = otel.http.Exporter.export_logs(mut exporter, lekhapoth.observe.export_request(entries))?
+    }
+    sent.is_some()
+}
+
+/// Sends the next piece of one log file. `false` when the collector did not
+/// take it.
+pub fn ship(mut exporter: otel.http.Exporter, path: str) -> bool needs { http.Client, std.sys.Clock, std.sys.Fs } {
+    let mark = "$path.sent"
+    let at = sent_to(mark)
+    let file = path.clone()
+    let from = at
+    let rotated = lekhapoth.observe.file_size(path) < at
+    // The file was rotated: finish the old one first.
+    if rotated { file = "$path.1" }
+    let (text, next) = lekhapoth.observe.lines_from(file, from)
+    let place = next
+    if rotated && text.is_empty() { place = 0 }
+    if place == at { return true }
+    if !delivered(mut exporter, text) { return false }
+    let marked: Option<()> = try std.sys.write_text(mark, "$place")
+    marked.is_some()
+}

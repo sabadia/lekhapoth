@@ -38,6 +38,11 @@ pub fn admin_home_content(lang: lekhapoth.i18n.Lang, actor: lekhapoth.domain.Act
         anchor(mut b, "${base(lang)}/admin/audit", "", t(lang, .AuditLog))
         b.close("li")
     }
+    if lekhapoth.domain.can(actor, "settings.manage") {
+        b.open("li", [])
+        anchor(mut b, "${base(lang)}/admin/logs", "", t(lang, .Logs))
+        b.close("li")
+    }
     b.close("ul")
     b.to_str()
 }

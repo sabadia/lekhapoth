@@ -98,11 +98,9 @@ pub fn run_one(mut control: bsqlite.Database, data_dir: str, mut log: lekhapoth.
     true
 }
 
-/// Runs jobs until the process is stopped.
-pub fn run(data_dir: str) needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock, std.sys.Env, std.sys.Process } fails { bsqlite.Error, std.os.Errno, std.Malformed, std.sys.IoError } {
-    std.sys.Fs.make_dir_all(data_dir)?
-    let control = lekhapoth.store.open(lekhapoth.tenant.control_path(data_dir))?
-    defer bsqlite.Database.close(move control)
+/// Waits for `serve` to prepare the database, then takes back the jobs an
+/// earlier worker left half done.
+priv fn prepare(mut control: bsqlite.Database) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { bsqlite.Error } {
     let waited = false
     while !current(mut control, lekhapoth.store.control_migrations())? {
         if !waited { std.sys.Stdio.eprintln("worker: waiting for serve to prepare the database") }
@@ -110,13 +108,85 @@ pub fn run(data_dir: str) needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, std
         std.time.sleep(std.time.seconds(2))
     }
     lekhapoth.store.requeue_running(mut control)?
+}
+
+/// The control database, ready for work. Right after an update the server is
+/// opening the same files, so a failure is tried again before giving up.
+fn ready(data_dir: str, attempts: u64) -> Option<bsqlite.Database> needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } {
+    loop (attempt: u64 = 1) {
+        let step = "open"
+        let opened: Option<bsqlite.Database> = try lekhapoth.store.open(lekhapoth.tenant.control_path(data_dir))
+        match move opened {
+            .None => {}
+            .Some(db) => {
+                let prepared: Option<()> = try prepare(mut db)
+                if prepared is .Some(_) { return .Some(db) }
+                bsqlite.Database.close(move db)
+                step = "read"
+            }
+        }
+        if attempt >= attempts {
+            std.sys.Stdio.eprintln("worker: could not $step control.db, giving up")
+            return .None
+        }
+        std.sys.Stdio.eprintln("worker: could not $step control.db, trying again")
+        std.time.sleep(std.time.seconds(2))
+        continue(attempt + 1)
+    }
+}
+
+/// Seconds between sends of the logs, and after one that failed.
+priv const SHIP_NS: u64 = 5_000_000_000
+priv const SHIP_AGAIN_NS: u64 = 60_000_000_000
+
+/// Sends what is new in both log files and says when to look again.
+priv fn ship_logs(mut exporter: otel.http.Exporter, logs: str) -> u64 needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    let served = ship(mut exporter, "$logs/serve.log")
+    let worked = ship(mut exporter, "$logs/worker.log")
+    if served && worked { return std.sys.Clock.now() + SHIP_NS }
+    std.sys.Stdio.eprintln("worker: could not export the logs, will try again")
+    std.sys.Clock.now() + SHIP_AGAIN_NS
+}
+
+/// Runs jobs until the process is stopped. With `export`, the logs are sent on
+/// as well.
+pub fn run(data_dir: str, move export: Option<otel.http.Config>) needs { http.Client, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock, std.sys.Env, std.sys.Process } fails { bsqlite.Error, std.Malformed, std.sys.IoError } {
+    std.sys.Fs.make_dir_all(data_dir)?
+    let found = ready(data_dir, 15)
+    let control = match move found {
+        .Some(db) => db
+        .None => fail std.sys.io(std.sys.IoKind.Invalid, "control.db is not usable")
+    }
+    defer bsqlite.Database.close(move control)
     let log = lekhapoth.observe.Log.worker("$data_dir/logs", std.sys.Clock.wall().ns / 1_000_000)
     let mail = mail_config()
     if mail.is_none() { std.sys.Stdio.eprintln("worker: mail is not set up, so no email will be sent") }
-    std.sys.Stdio.eprintln("worker: running")
-    loop (idle: u64 = 0) {
-        let worked = run_one(mut control, data_dir, mut log, mail, std.sys.Clock.wall().ns / 1_000_000)?
-        if !worked { std.time.sleep(std.time.seconds(2)) }
-        continue(if worked { 0 } else { idle + 1 })
+    let exporting = export.is_some()
+    let target = match move export {
+        .Some(config) => config
+        .None => otel.http.Config {}
+    }
+    let exporter = otel.http.Exporter.new(move target)
+    std.sys.Stdio.eprintln(if exporting { "worker: running, exporting logs" } else { "worker: running" })
+    let ship_at: u64 = 0
+    // One failed pass is retried: only a database that stays unusable stops the worker.
+    loop (failures: u64 = 0) {
+        if exporting && std.sys.Clock.now() >= ship_at { ship_at = ship_logs(mut exporter, "$data_dir/logs") }
+        let ran: Option<bool> = try run_one(mut control, data_dir, mut log, mail, std.sys.Clock.wall().ns / 1_000_000)
+        match ran {
+            .Some(worked) => {
+                if !worked { std.time.sleep(std.time.seconds(2)) }
+                continue(0)
+            }
+            .None => {
+                if failures >= 14 {
+                    std.sys.Stdio.eprintln("worker: could not run the job queue, giving up")
+                    fail std.sys.io(std.sys.IoKind.Invalid, "the job queue is not usable")
+                }
+                std.sys.Stdio.eprintln("worker: could not run the job queue, trying again")
+                std.time.sleep(std.time.seconds(2))
+                continue(failures + 1)
+            }
+        }
     }
 }

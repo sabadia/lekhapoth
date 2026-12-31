@@ -93,6 +93,8 @@ pub fn Log.worker(dir: str, started_ms: i64) -> Log {
     Log { dir: dir.clone(), name: "worker.log", max_bytes: MAX_BYTES, started_ms, requests: 0 }
 }
 
+pub fn Log.dir(log: Log) -> str { log.dir.clone() }
+
 pub fn Log.path(log: Log) -> str { "${log.dir}/${log.name}" }
 
 /// Writes one request line. A log that cannot be written is reported on stderr

@@ -8,6 +8,7 @@ After=lekhapoth.service
 [Service]
 # The mail settings, readable by this user only. The server never sees them.
 EnvironmentFile=-%h/lekhapoth/mail.env
+EnvironmentFile=-%h/lekhapoth/logfire.env
 ExecStart=%h/lekhapoth/current/lekhapoth worker %h/lekhapoth/data
 Restart=always
 RestartSec=5

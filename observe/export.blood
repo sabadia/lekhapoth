@@ -1,0 +1,31 @@
+namespace lekhapoth.observe
+
+/// The OTLP form of accepted lines: the event as the body, the rest as
+/// attributes.
+pub fn export_request(entries: Vec<Entry>) -> otel.ExportLogsRequest {
+    let records: Vec<otel.LogRecord> = []
+    for e in entries {
+        let attributes: Vec<otel.Attribute> = [
+            otel.Attribute.str("tenant", e.tenant),
+            otel.Attribute.int("duration_ms", e.duration_ms.to_i64()),
+        ]
+        if e.event == "job" {
+            attributes.push(otel.Attribute.str("kind", e.kind))
+            attributes.push(otel.Attribute.int("attempt", e.attempt.to_i64()))
+        } else {
+            attributes.push(otel.Attribute.str("route", e.route))
+            attributes.push(otel.Attribute.int("status", e.status.to_i64()))
+            attributes.push(otel.Attribute.str("request_id", e.request_id))
+        }
+        records.push(otel.LogRecord {
+            time_unix_nano: std.num.max(e.ts_ms, 0).to_u64() * 1_000_000,
+            severity_number: if e.level == "error" { .Error } else { .Info },
+            severity_text: e.level.clone(),
+            body: .Some(.Str(e.event.clone())),
+            attributes: move attributes,
+        })
+    }
+    let scope = otel.ScopeLogs { log_records: move records }
+    let resource = otel.ResourceLogs { resource: otel.Resource.with_service_name("lekhapoth"), scope_logs: [move scope] }
+    otel.ExportLogsRequest { resource_logs: [move resource] }
+}

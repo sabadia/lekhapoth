@@ -1,0 +1,71 @@
+namespace lekhapoth.worker
+
+priv fn holds(bytes: [u8], wanted: str) -> bool {
+    let needle = std.bytes.of_str(wanted)
+    let part = needle.view_of()
+    if part.len() > bytes.len() { return false }
+    for start in 0..(bytes.len() - part.len() + 1) {
+        let same = true
+        for i in 0..part.len() {
+            if bytes[start + i] != part[i] {
+                same = false
+                break
+            }
+        }
+        if same { return true }
+    }
+    false
+}
+
+priv fn collector(status: u16) -> http.ClientStubConfig {
+    let reply: http.StubReply = .Ok { status, headers: http.ClientHeaders.new(), body: [] }
+    http.ClientStubConfig { routes: [http.StubRoute { matcher: .Any, reply: move reply }] }
+}
+
+// The export must carry metadata only, whatever ends up in a log file.
+test "only known words and numbers leave the machine" {
+    let secrets: Vec<str> = [
+        "{\"ts_ms\":1,\"level\":\"info\",\"event\":\"request\",\"tenant\":\"first\",\"request_id\":\"1-1\",\"route\":\"secret@example.com\",\"status\":200,\"duration_ms\":1}",
+        "{\"ts_ms\":1,\"level\":\"info\",\"event\":\"request\",\"tenant\":\"secret@example.com\",\"request_id\":\"1-1\",\"route\":\"home\",\"status\":200,\"duration_ms\":1}",
+        "{\"ts_ms\":1,\"level\":\"info\",\"event\":\"request\",\"tenant\":\"first\",\"request_id\":\"secret-token\",\"route\":\"home\",\"status\":200,\"duration_ms\":1}",
+        "{\"ts_ms\":1,\"level\":\"secret\",\"event\":\"request\",\"tenant\":\"first\",\"request_id\":\"1-1\",\"route\":\"home\",\"status\":200,\"duration_ms\":1}",
+        "{\"ts_ms\":1,\"level\":\"info\",\"event\":\"job\",\"tenant\":\"first\",\"kind\":\"secret body\",\"attempt\":1,\"duration_ms\":1}",
+        "secret search text",
+    ]
+    let extra = "{\"ts_ms\":1,\"level\":\"info\",\"event\":\"request\",\"tenant\":\"first\",\"request_id\":\"1-1\",\"route\":\"home\",\"status\":200,\"duration_ms\":1,\"email\":\"secret@example.com\"}"
+    let text = "${std.text.join(secrets, "\n")}\n$extra\n"
+    let body = otel.encode_export_logs_request(lekhapoth.observe.export_request(lekhapoth.observe.parse(text)))
+    assert !holds(body.view_of(), "secret")
+    let plain = "{\"ts_ms\":1,\"level\":\"info\",\"event\":\"request\",\"tenant\":\"first\",\"request_id\":\"1-1\",\"route\":\"home\",\"status\":200,\"duration_ms\":1}"
+    let sent = otel.encode_export_logs_request(lekhapoth.observe.export_request(lekhapoth.observe.parse(plain)))
+    assert holds(sent.view_of(), "home") && holds(sent.view_of(), "first") && holds(sent.view_of(), "lekhapoth")
+}
+
+test "a file is sent once, and again only if the collector refused it" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("ship")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let log = lekhapoth.observe.Log.new(dir.path(), 1)
+        lekhapoth.observe.Log.request(mut log, lekhapoth.observe.Request { tenant: "first", route: .Home, status: 200, duration_ms: 1 }, 2)
+        let path = lekhapoth.observe.Log.path(log)
+        let mark = "$path.sent"
+        let exporter = otel.http.Exporter.new(otel.http.Config { max_retries: 0 })
+        provide { http.Client.Stub(collector(400)) } {
+            assert !ship(mut exporter, path)
+            assert !std.sys.Fs.exists(mark)?
+        }
+        provide { http.Client.Stub(collector(200)) } {
+            assert ship(mut exporter, path)
+            assert std.sys.Fs.read_text(mark)? == "${lekhapoth.observe.file_size(path)}"
+        }
+        // Nothing new: no call is made, so a refusing collector does not matter.
+        provide { http.Client.Stub(collector(400)) } {
+            assert ship(mut exporter, path)
+            // A rotated file is finished before the new one is started.
+            lekhapoth.observe.Log.request(mut log, lekhapoth.observe.Request { tenant: "first", route: .Tags, status: 200, duration_ms: 1 }, 3)
+            assert !ship(mut exporter, path)
+            std.sys.Fs.rename(path, "$path.1")?
+            assert !ship(mut exporter, path)
+        }
+    }
+}

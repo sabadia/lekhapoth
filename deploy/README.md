@@ -90,6 +90,24 @@ APP_SMTP_PASSWORD=...
 Without them the worker says so at start and queued messages fail after five
 tries. No `msmtp` configuration file is used.
 
+## Sending the logs to Logfire
+
+The server's JSON logs in `data/logs/` are the record. The worker sends them on
+to [Pydantic Logfire](https://logfire.pydantic.dev) when it has a write token.
+Put it in `~/lekhapoth/logfire.env`, mode 600, install the current units with
+`install.sh` if yours are older, then restart `lekhapoth.service`:
+
+```
+LOGFIRE_TOKEN=your-write-token
+```
+
+`LOGFIRE_ENDPOINT` overrides the address (default: the US region,
+`https://logfire-us.pydantic.dev`). Only the event, level, time, tenant id,
+route name, status, job kind, attempt, duration and request number are sent. The
+connection uses Blood's own TLS, which is not audited. How far each file has
+been sent is kept in `data/logs/*.sent`; a send that fails is tried again after
+a minute. The same lines, for one tenant, are on its `/admin/logs` page.
+
 ## Offline reading
 
 A chapter has a "Save for offline" button. It keeps a copy of the chapter text
