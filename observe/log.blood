@@ -13,6 +13,12 @@ pub const KEPT_FILES: u64 = 5
 @derive(Copy, Eq, Show)
 pub enum Route {
     Home,
+    SeriesList,
+    Series,
+    Read,
+    Tags,
+    Tag,
+    Text,
     Health,
     Asset,
     Redirect,
@@ -22,6 +28,12 @@ pub enum Route {
 fn Route.code(route: Route) -> str {
     match route {
         .Home => "home"
+        .SeriesList => "series_list"
+        .Series => "series"
+        .Read => "read"
+        .Tags => "tags"
+        .Tag => "tag"
+        .Text => "text"
         .Health => "health"
         .Asset => "asset"
         .Redirect => "redirect"

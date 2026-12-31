@@ -1,0 +1,116 @@
+namespace lekhapoth.store
+
+// What the public pages read. Every query keeps to `READABLE`; listings also
+// keep to public items in public collections.
+
+priv const LISTED: str = "i.visibility = 'public' AND c.visibility = 'public'"
+
+@derive(Eq, Show)
+pub struct SeriesCard {
+    pub id: str,
+    pub slug: str,
+    pub name: str,
+    pub description: str,
+    pub completed: bool,
+    pub parts: i64,
+    pub latest_at: i64,
+}
+
+@derive(Eq, Show)
+pub struct TagCount {
+    pub tag: str,
+    pub count: i64,
+}
+
+priv fn read_series(rows: bsqlite.RowSet, row: u64) -> SeriesCard fails { std.Malformed } {
+    SeriesCard {
+        id: column(rows, row, 0)?,
+        slug: column(rows, row, 1)?,
+        name: column(rows, row, 2)?,
+        description: column(rows, row, 3)?,
+        completed: column(rows, row, 4)? == "completed",
+        parts: number(rows, row, 5),
+        latest_at: number(rows, row, 6),
+    }
+}
+
+priv const SERIES_COLUMNS: str = "c.id, c.slug, c.name, c.description, c.status, count(i.id), max(i.published_at)"
+
+priv fn read_items(rows: bsqlite.RowSet) -> Vec<Item> fails { std.Malformed } {
+    let out: Vec<Item> = []
+    for row in 0..rows.len() { out.push(read_item(rows, row)?) }
+    out
+}
+
+/// Every listed series with at least one part, most recently added to first.
+pub fn listed_series(mut db: bsqlite.Database, now_ms: i64) -> Vec<SeriesCard> needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let params: Vec<bsqlite.OwnedVal> = [.Int(now_ms)]
+    let rows = bsqlite.Database.query_params(mut db, "SELECT $SERIES_COLUMNS FROM content_items i JOIN collections c ON c.id = i.collection_id WHERE $READABLE AND $LISTED GROUP BY c.id ORDER BY max(i.published_at) DESC, c.slug LIMIT 500", params.view_of())?
+    let out: Vec<SeriesCard> = []
+    for row in 0..rows.len() { out.push(read_series(rows, row)?) }
+    out
+}
+
+/// A series by its address; an unlisted one opens, a private one does not.
+pub fn readable_series(mut db: bsqlite.Database, slug: str, now_ms: i64) -> Option<SeriesCard> needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let params: Vec<bsqlite.OwnedVal> = [.Int(now_ms), text(slug)]
+    let rows = bsqlite.Database.query_params(mut db, "SELECT $SERIES_COLUMNS FROM content_items i JOIN collections c ON c.id = i.collection_id WHERE $READABLE AND i.visibility = 'public' AND c.slug = ?2 GROUP BY c.id", params.view_of())?
+    if rows.is_empty() { return .None }
+    .Some(read_series(rows, 0)?)
+}
+
+/// The listed parts of a series in reading order, without bodies.
+pub fn series_parts(mut db: bsqlite.Database, collection_id: str, now_ms: i64) -> Vec<Item> needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let params: Vec<bsqlite.OwnedVal> = [.Int(now_ms), text(collection_id)]
+    let columns = ITEM_COLUMNS.replace("i.body,", "NULL,")
+    let rows = bsqlite.Database.query_params(mut db, "SELECT $columns FROM content_items i JOIN collections c ON c.id = i.collection_id WHERE $READABLE AND i.visibility = 'public' AND i.collection_id = ?2 ORDER BY i.order_index, i.slug LIMIT 2000", params.view_of())?
+    read_items(rows)?
+}
+
+/// Listed items carrying a tag, newest first, `limit` of them from `skip`.
+pub fn tagged_items(mut db: bsqlite.Database, tag: str, now_ms: i64, limit: u64, skip: u64) -> Vec<Item> needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let params: Vec<bsqlite.OwnedVal> = [.Int(now_ms), text(tag), .Int(std.num.min(limit, 100).to_i64()), .Int(std.num.min(skip, 1_000_000).to_i64())]
+    let columns = ITEM_COLUMNS.replace("i.body,", "NULL,")
+    let rows = bsqlite.Database.query_params(mut db, "SELECT $columns FROM item_tags t JOIN content_items i ON i.id = t.item_id JOIN collections c ON c.id = i.collection_id WHERE $READABLE AND $LISTED AND t.tag = ?2 ORDER BY i.published_at DESC, i.id DESC LIMIT ?3 OFFSET ?4", params.view_of())?
+    read_items(rows)?
+}
+
+/// Tags on listed items, most used first.
+pub fn listed_tags(mut db: bsqlite.Database, now_ms: i64) -> Vec<TagCount> needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let params: Vec<bsqlite.OwnedVal> = [.Int(now_ms)]
+    let rows = bsqlite.Database.query_params(mut db, "SELECT t.tag, count(*) FROM item_tags t JOIN content_items i ON i.id = t.item_id JOIN collections c ON c.id = i.collection_id WHERE $READABLE AND $LISTED GROUP BY t.tag ORDER BY count(*) DESC, t.tag LIMIT 1000", params.view_of())?
+    let out: Vec<TagCount> = []
+    for row in 0..rows.len() { out.push(TagCount { tag: column(rows, row, 0)?, count: number(rows, row, 1) }) }
+    out
+}
+
+pub fn item_tags(mut db: bsqlite.Database, item_id: str) -> Vec<str> needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let params: Vec<bsqlite.OwnedVal> = [text(item_id)]
+    let rows = bsqlite.Database.query_params(mut db, "SELECT tag FROM item_tags WHERE item_id = ? ORDER BY position, tag", params.view_of())?
+    let out: Vec<str> = []
+    for row in 0..rows.len() { out.push(column(rows, row, 0)?) }
+    out
+}
+
+/// Whether an address belonged to a published item that has been taken down.
+pub fn was_removed(mut db: bsqlite.Database, slug: str) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
+    let params: Vec<bsqlite.OwnedVal> = [text(slug)]
+    !bsqlite.Database.query_params(mut db, "SELECT 1 FROM content_items WHERE slug = ? AND deleted_at IS NOT NULL AND status = 'published'", params.view_of())?.is_empty()
+}
+
+/// The current address of something that used to live at `alias`, or the tag
+/// that replaced one. `kind` is `item` or `collection`.
+pub fn current_slug(mut db: bsqlite.Database, kind: str, alias: str) -> Option<str> needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let params: Vec<bsqlite.OwnedVal> = [text(kind), text(alias)]
+    let table = if kind == "item" { "content_items" } else { "collections" }
+    let rows = bsqlite.Database.query_params(mut db, "SELECT t.slug FROM slug_aliases a JOIN $table t ON t.id = a.target_id WHERE a.kind = ? AND a.alias = ? AND t.deleted_at IS NULL", params.view_of())?
+    if rows.is_empty() { return .None }
+    .Some(column(rows, 0, 0)?)
+}
+
+pub fn renamed_tag(mut db: bsqlite.Database, tag: str) -> Option<str> needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let params: Vec<bsqlite.OwnedVal> = [text(tag)]
+    let rows = bsqlite.Database.query_params(mut db, "SELECT target FROM tag_aliases WHERE alias = ?", params.view_of())?
+    if rows.is_empty() { return .None }
+    .Some(column(rows, 0, 0)?)
+}

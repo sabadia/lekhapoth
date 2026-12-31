@@ -58,25 +58,84 @@ priv fn asset(assets: Vec<Asset>, name: str) -> Option<http.Response> {
     .None
 }
 
-priv fn not_found(lang: lekhapoth.i18n.Lang, site: str) -> http.Response {
-    let title = lekhapoth.i18n.tr(lang, .NotFoundTitle)
-    let b = html.Buffer.new()
-    b.element("h1", [], title)
-    b.element("p", [], lekhapoth.i18n.tr(lang, .NotFoundBody))
-    b.element("a", [("class", "button"), ("href", "/${lekhapoth.i18n.Lang.code(lang)}")], lekhapoth.i18n.tr(lang, .BackHome))
-    hypertext(404, layout(Shell { lang, site: site.clone(), path: "", title: "$title · $site" }, b.to_str()))
+priv fn shown(status: u16, lang: lekhapoth.i18n.Lang, site: str, path: str, title: str, content: str) -> http.Response {
+    let full = if title.is_empty() { site.clone() } else { "$title · $site" }
+    hypertext(status, layout(Shell { lang, site: site.clone(), path: path.clone(), title: full }, content))
 }
 
-priv fn home(lang: lekhapoth.i18n.Lang, site: str) -> http.Response {
-    let b = html.Buffer.new()
-    b.element("h1", [], site)
-    b.element("p", [("class", "meta")], lekhapoth.i18n.tr(lang, .NothingPublished))
-    hypertext(200, layout(Shell { lang, site: site.clone(), path: "", title: site.clone() }, b.to_str()))
+priv fn not_found(lang: lekhapoth.i18n.Lang, site: str) -> http.Response {
+    let title = lekhapoth.i18n.tr(lang, .NotFoundTitle)
+    shown(404, lang, site, "", title, message_content(lang, title, lekhapoth.i18n.tr(lang, .NotFoundBody)))
+}
+
+priv fn moved(lang: lekhapoth.i18n.Lang, path: str) -> http.Response {
+    secured(http.Response.with_header(http.Response.text(308, ""), "location", "/${lekhapoth.i18n.Lang.code(lang)}$path"), "text/plain; charset=utf-8")
+}
+
+/// A reader page of one tenant, from its database.
+priv fn page_response(mut db: bsqlite.Database, lang: lekhapoth.i18n.Lang, page: Page, query: str, site: str, now_ms: i64) -> http.Response needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    match page {
+        .Home => {
+            let latest = lekhapoth.store.latest_items(mut db, now_ms, 12)?
+            let series = lekhapoth.store.listed_series(mut db, now_ms)?
+            shown(200, lang, site, "", "", home_content(lang, site, latest, series))
+        }
+        .SeriesList => {
+            let series = lekhapoth.store.listed_series(mut db, now_ms)?
+            shown(200, lang, site, "/series", lekhapoth.i18n.tr(lang, .AllSeries), series_list_content(lang, series))
+        }
+        .Series { slug } => {
+            if lekhapoth.store.readable_series(mut db, slug, now_ms)? is .Some(series) {
+                let parts = lekhapoth.store.series_parts(mut db, series.id, now_ms)?
+                return shown(200, lang, site, "/series/${encoded(slug)}", series.name, series_content(lang, series, parts))
+            }
+            if lekhapoth.store.current_slug(mut db, "collection", slug)? is .Some(new) { return moved(lang, "/series/${encoded(new)}") }
+            not_found(lang, site)
+        }
+        .Read { slug } => {
+            if lekhapoth.store.readable_item(mut db, slug, now_ms)? is .Some(item) {
+                let tags = lekhapoth.store.item_tags(mut db, item.id)?
+                let parts = lekhapoth.store.series_parts(mut db, item.collection_id, now_ms)?
+                let series = lekhapoth.store.series_of(mut db, item.collection_id, now_ms)?
+                return shown(200, lang, site, "/read/${encoded(slug)}", item.title, read_content(lang, item, series, parts, tags))
+            }
+            if lekhapoth.store.current_slug(mut db, "item", slug)? is .Some(new) { return moved(lang, "/read/${encoded(new)}") }
+            if lekhapoth.store.was_removed(mut db, slug)? {
+                let title = lekhapoth.i18n.tr(lang, .RemovedTitle)
+                return shown(410, lang, site, "", title, message_content(lang, title, lekhapoth.i18n.tr(lang, .RemovedBody)))
+            }
+            not_found(lang, site)
+        }
+        .Tags => {
+            let tags = lekhapoth.store.listed_tags(mut db, now_ms)?
+            shown(200, lang, site, "/tags", lekhapoth.i18n.tr(lang, .Tags), tags_content(lang, tags))
+        }
+        .Tag { tag } => {
+            let number = page_number(query)
+            // One extra row says whether there is a next page.
+            let items = lekhapoth.store.tagged_items(mut db, tag, now_ms, PER_PAGE + 1, (number - 1) * PER_PAGE)?
+            if items.is_empty() {
+                if lekhapoth.store.renamed_tag(mut db, tag)? is .Some(new) { return moved(lang, "/tag/${encoded(new)}") }
+                return not_found(lang, site)
+            }
+            let more = items.len() > PER_PAGE
+            let shown_items = if more { items.slice(0, PER_PAGE) } else { items.clone() }
+            shown(200, lang, site, "/tag/${encoded(tag)}", tag, tag_content(lang, tag, shown_items, number, more))
+        }
+        .Text { name } => {
+            let code = lekhapoth.i18n.Lang.code(lang)
+            let .Some(json) = lekhapoth.store.setting(mut db, "page.$name.$code")? else { return not_found(lang, site) }
+            let decoded: Option<str> = try std.json.decode<str>(json)
+            let .Some(markdown) = decoded else { return not_found(lang, site) }
+            let title = lekhapoth.i18n.tr(lang, if name == "about" { .About } else if name == "terms" { .Terms } else { .Privacy })
+            shown(200, lang, site, "/$name", title, text_content(title, markdown))
+        }
+    }
 }
 
 /// The answer for one request, decided by the `Host` header first: an unknown
 /// host learns nothing about which paths exist.
-pub fn respond(mut app: App, host: str, path: str) -> Answer needs { std.sys.Fs, std.sys.Random, std.sys.Stdio } {
+pub fn respond(mut app: App, host: str, path: str, query: str = "") -> Answer needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } {
     try {
         match lekhapoth.tenant.Registry.resolve(mut app.registry, host)? {
             .Unknown => answer(plain(404, "not found"), "", .Unmatched)
@@ -86,16 +145,18 @@ pub fn respond(mut app: App, host: str, path: str) -> Answer needs { std.sys.Fs,
                 let preferred = lekhapoth.i18n.parse_lang(tenant.default_language) ?? .Bn
                 match parse_path(path) {
                     .Health => answer(plain(200, "ok ${tenant.id}"), tenant.id, .Health)
-                    .Root => answer(redirect("/${lekhapoth.i18n.Lang.code(preferred)}"), tenant.id, .Redirect)
+                    .Unprefixed { path: rest } => answer(redirect("/${lekhapoth.i18n.Lang.code(preferred)}$rest"), tenant.id, .Redirect)
                     .Asset { name } => {
                         match asset(app.assets, name) {
                             .Some(found) => answer(found.clone(), tenant.id, .Asset)
                             .None => answer(plain(404, "not found"), tenant.id, .Unmatched)
                         }
                     }
-                    .Home { lang } => {
+                    .Show { lang, page } => {
                         let title = lekhapoth.tenant.Registry.site_name(mut app.registry, tenant, site)?
-                        answer(home(lang, title), tenant.id, .Home)
+                        let route = route_of(page)
+                        let now_ms = std.sys.Clock.wall().ns / 1_000_000
+                        answer(page_response(mut app.registry.sites[site], lang, page, query, title, now_ms)?, tenant.id, route)
                     }
                     .Missing { lang } => {
                         let title = lekhapoth.tenant.Registry.site_name(mut app.registry, tenant, site)?
@@ -112,10 +173,22 @@ pub fn respond(mut app: App, host: str, path: str) -> Answer needs { std.sys.Fs,
     }
 }
 
+priv fn route_of(page: Page) -> lekhapoth.observe.Route {
+    match page {
+        .Home => .Home
+        .SeriesList => .SeriesList
+        .Series { .. } => .Series
+        .Read { .. } => .Read
+        .Tags => .Tags
+        .Tag { .. } => .Tag
+        .Text { .. } => .Text
+    }
+}
+
 /// Answers a request and records it.
-pub fn App.handle(mut app: App, host: str, path: str) -> http.Response needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } {
+pub fn App.handle(mut app: App, host: str, path: str, query: str = "") -> http.Response needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } {
     let start = std.sys.Clock.now()
-    let got = respond(mut app, host, path)
+    let got = respond(mut app, host, path, query)
     let finished = lekhapoth.observe.Request {
         tenant: got.tenant.clone(),
         route: got.route,
@@ -137,7 +210,9 @@ layer Site(app: std.sync.Shared<std.sync.Mutex<App>>): http.Exchange needs { std
         let host = (req.header("host") ?? "").clone()
         let decoded: Option<str> = try std.text.from_utf8_slice(req.path())
         let .Some(path) = decoded else { return .Reply(plain(400, "bad request")) }
-        .Reply(std.sync.Shared.with_mutex(app, { mut a => App.handle(mut a, host, path) }))
+        let parsed: Option<str> = try std.text.from_utf8_slice(req.query())
+        let query = parsed ?? ""
+        .Reply(std.sync.Shared.with_mutex(app, { mut a => App.handle(mut a, host, path, query) }))
     }
 }
 

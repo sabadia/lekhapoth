@@ -1,0 +1,104 @@
+namespace lekhapoth.web
+
+priv fn chapter(id: str, slug: str, title: str, order_index: i64, body: str, status: str) -> lekhapoth.store.Item {
+    lekhapoth.store.Item {
+        id: id.clone(), collection_id: "col", title: title.clone(), slug: slug.clone(), order_index, synopsis: "",
+        body: body.clone(), body_format: "markdown", word_count: 3, status: status.clone(), visibility: "public",
+        adult: false, language: "bn", published_at: 1000 + order_index,
+    }
+}
+
+priv fn seed(mut db: bsqlite.Database) needs { std.sys.Fs } fails { bsqlite.Error, lekhapoth.store.AdultRefused } {
+    let river = lekhapoth.store.Collection {
+        id: "col", name: "<River>", slug: "নদী", description: "", visibility: "public", adult: false, language: "bn",
+    }
+    lekhapoth.store.save_collection(mut db, .General, river, 1)?
+    let body = "**bold** <script>alert(1)</script> [x](javascript:alert(2))"
+    lekhapoth.store.save_item(mut db, .General, chapter("a", "one", "Title a", 1, body, "published"), 1)?
+    lekhapoth.store.save_item(mut db, .General, chapter("b", "two", "Title b", 2, "second", "published"), 1)?
+    lekhapoth.store.save_item(mut db, .General, chapter("c", "hidden", "Draft title", 3, "secret draft", "draft"), 1)?
+    for statement in [
+        "INSERT INTO item_tags(item_id, tag, position) VALUES ('a', 'গল্প', 0)",
+        "INSERT INTO slug_aliases(kind, alias, target_id, created_at) VALUES ('item', 'first', 'a', 1)",
+        "INSERT INTO tag_aliases(alias, target, created_at) VALUES ('old', 'গল্প', 1)",
+    ] {
+        let _ = bsqlite.Database.exec(mut db, statement)?
+    }
+}
+
+priv fn page(mut app: App, path: str, status: u16) -> str needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } fails { std.Malformed } {
+    let response = respond(mut app, "first.example", path).response
+    assert response.status == status
+    body_of(response)?
+}
+
+priv fn location(mut app: App, path: str) -> str needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } {
+    let response = respond(mut app, "first.example", path).response
+    http.Response.header(response, "location") ?? ""
+}
+
+test "readers see published chapters, escaped, and never drafts" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("reader")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let control = lekhapoth.tenant.open_control(dir.path())?
+        defer bsqlite.Database.close(move control)
+        lekhapoth.store.create_tenant(mut control, org("first", "First"), "first.example", 1)?
+        std.sys.Fs.make_dir_all(lekhapoth.tenant.site_dir(dir.path(), "first"))?
+        let db = lekhapoth.tenant.open_site(dir.path(), "first")?
+        defer bsqlite.Database.close(move db)
+        seed(mut db)?
+
+        let app = serving(dir.path())?
+        defer App.close(move app)
+
+        for path in ["/bn", "/bn/series", "/bn/series/${encoded("নদী")}", "/bn/tags", "/bn/tag/${encoded("গল্প")}", "/bn/read/one"] {
+            let html = page(mut app, path, 200)?
+            assert !html.contains("Draft title") && !html.contains("secret draft") && !html.contains("<River>")
+        }
+        assert page(mut app, "/bn", 200)?.contains("Title b")
+
+        let first = page(mut app, "/en/read/one", 200)?
+        assert first.contains("<strong>bold</strong>") && !first.contains("<script>alert") && !first.contains("href=\"javascript:")
+        assert first.contains("/en/read/two") && first.contains("No previous chapter") && first.contains("/en/tag/")
+        assert page(mut app, "/en/read/two", 200)?.contains("This is the last chapter")
+
+        let _ = page(mut app, "/bn/read/hidden", 404)?
+        let _ = page(mut app, "/bn/read/%FF", 404)?
+        let _ = page(mut app, "/bn/tag/nothing", 404)?
+        assert location(mut app, "/bn/read/first") == "/bn/read/one"
+        assert location(mut app, "/bn/tag/old") == "/bn/tag/${encoded("গল্প")}"
+        assert location(mut app, "/read/one") == "/bn/read/one"
+
+        let _ = bsqlite.Database.exec(mut db, "UPDATE content_items SET deleted_at = 5 WHERE id = 'b'")?
+        assert page(mut app, "/en/read/two", 410)?.contains("removed")
+    }
+}
+
+test "a tenant's own pages appear once it has written them" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("reader")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let control = lekhapoth.tenant.open_control(dir.path())?
+        defer bsqlite.Database.close(move control)
+        lekhapoth.store.create_tenant(mut control, org("first", "First"), "first.example", 1)?
+        std.sys.Fs.make_dir_all(lekhapoth.tenant.site_dir(dir.path(), "first"))?
+        let db = lekhapoth.tenant.open_site(dir.path(), "first")?
+        defer bsqlite.Database.close(move db)
+
+        let app = serving(dir.path())?
+        defer App.close(move app)
+        let _ = page(mut app, "/bn/about", 404)?
+        lekhapoth.store.set_setting(mut db, "page.about.bn", std.json.encode("## Us"), 1)?
+        assert page(mut app, "/bn/about", 200)?.contains(">Us</h2>")
+        let _ = page(mut app, "/en/about", 404)?
+    }
+}
+
+test "paths split into language and page" {
+    assert parse_path("/bn/read/x/") == .Show { lang: .Bn, page: .Read { slug: "x" } }
+    assert parse_path("/bn/read/a%2Fb") == .Missing { lang: .Some(.Bn) }
+    assert parse_path("/series") == .Unprefixed { path: "/series" }
+    assert parse_path("/wp-login.php") == .Missing { lang: .None }
+    assert page_number("page=3") == 3 && page_number("x=1&page=0") == 1 && page_number("page=99999999999999999999") == 1
+}

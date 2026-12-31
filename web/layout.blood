@@ -36,6 +36,8 @@ pub fn layout(shell: Shell, content: str) -> str {
     b.element("a", [("class", "brand"), ("href", "/$code")], shell.site)
     b.open("nav", [])
     link(mut b, "/$code", lekhapoth.i18n.tr(lang, .Home))
+    link(mut b, "/$code/series", lekhapoth.i18n.tr(lang, .Series))
+    link(mut b, "/$code/tags", lekhapoth.i18n.tr(lang, .Tags))
     b.element("a", [("href", "/$other_code${shell.path}"), ("lang", other_code.clone()), ("hreflang", other_code.clone())], lekhapoth.i18n.Lang.name(other))
     b.close("nav")
     b.close("header")

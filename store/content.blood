@@ -76,6 +76,14 @@ pub fn save_item(mut db: bsqlite.Database, tenant: lekhapoth.domain.Rating, item
         """, params.view_of())?
 }
 
+/// The series a readable item belongs to, when it has listed parts.
+pub fn series_of(mut db: bsqlite.Database, collection_id: str, now_ms: i64) -> Option<SeriesCard> needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let params: Vec<bsqlite.OwnedVal> = [text(collection_id)]
+    let rows = bsqlite.Database.query_params(mut db, "SELECT slug FROM collections WHERE id = ?", params.view_of())?
+    if rows.is_empty() { return .None }
+    readable_series(mut db, column(rows, 0, 0)?, now_ms)?
+}
+
 priv fn read_item(rows: bsqlite.RowSet, row: u64) -> Item fails { std.Malformed } {
     Item {
         id: column(rows, row, 0)?,

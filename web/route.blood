@@ -1,26 +1,98 @@
 namespace lekhapoth.web
 
+/// A page, in a language.
+@derive(Eq, Show)
+pub enum Page {
+    Home,
+    SeriesList,
+    Series { slug: str },
+    Read { slug: str },
+    Tags,
+    Tag { tag: str },
+    /// `about`, `terms` or `privacy`, written by the tenant.
+    Text { name: str },
+}
+
 /// What a path asks for, whatever tenant it arrives at.
 @derive(Eq, Show)
 pub enum Target {
     Health,
-    /// `/`: sent on to the tenant's default language.
-    Root,
+    /// `/`, or a page address without a language: sent on to the tenant's
+    /// default one. `path` is empty or starts with `/`.
+    Unprefixed { path: str },
     Asset { name: str },
-    Home { lang: lekhapoth.i18n.Lang },
+    Show { lang: lekhapoth.i18n.Lang, page: Page },
     /// No page here; the language is the one the path started with, if any.
     Missing { lang: Option<lekhapoth.i18n.Lang> },
 }
 
-pub fn parse_path(path: str) -> Target {
-    if path == "/" { return .Root }
-    if path == "/healthz" { return .Health }
-    let parts = path.split("/")
-    if parts.len() < 2 || !parts[0].is_empty() { return .Missing { lang: .None } }
-    if parts.len() == 3 && parts[1] == "assets" { return .Asset { name: parts[2].clone() } }
-    let lang = lekhapoth.i18n.parse_lang(parts[1])
-    if lang is .Some(l) {
-        if parts.len() == 2 || (parts.len() == 3 && parts[2].is_empty()) { return .Home { lang: l } }
+/// A path segment as text, or `None` if it is not valid percent encoding.
+priv fn decoded(segment: str) -> Option<str> {
+    let out = ""
+    let done: Option<()> = try std.url.decode_segment(segment, mut out)
+    if done.is_none() || out.is_empty() || out.contains("/") { return .None }
+    .Some(out)
+}
+
+priv fn page_of(parts: Vec<str>) -> Option<Page> {
+    if parts.len() == 0 { return .Some(.Home) }
+    let first = parts[0].clone()
+    if parts.len() == 1 {
+        if first == "series" { return .Some(.SeriesList) }
+        if first == "tags" { return .Some(.Tags) }
+        if first == "about" || first == "terms" || first == "privacy" { return .Some(.Text { name: first }) }
+        return .None
     }
-    .Missing { lang }
+    if parts.len() != 2 { return .None }
+    let .Some(name) = decoded(parts[1]) else { return .None }
+    if first == "series" { return .Some(.Series { slug: name }) }
+    if first == "read" { return .Some(.Read { slug: name }) }
+    if first == "tag" { return .Some(.Tag { tag: name }) }
+    .None
+}
+
+pub fn parse_path(path: str) -> Target {
+    if path == "/" { return .Unprefixed { path: "" } }
+    if path == "/healthz" { return .Health }
+    let split = path.split("/")
+    if split.len() < 2 || !split[0].is_empty() { return .Missing { lang: .None } }
+    if split.len() == 3 && split[1] == "assets" { return .Asset { name: split[2].clone() } }
+    let lang = lekhapoth.i18n.parse_lang(split[1])
+    let parts: Vec<str> = []
+    let from: u64 = if lang.is_some() { 2 } else { 1 }
+    for i in from..split.len() {
+        // One trailing slash is tolerated.
+        if split[i].is_empty() && i + 1 == split.len() { break }
+        parts.push(split[i].clone())
+    }
+    let page = page_of(parts)
+    match lang {
+        .Some(l) => {
+            match page {
+                .Some(p) => .Show { lang: l, page: p.clone() }
+                .None => .Missing { lang: .Some(l) }
+            }
+        }
+        .None => if page.is_some() { .Unprefixed { path: path.clone() } } else { .Missing { lang: .None } }
+    }
+}
+
+/// `segment` encoded for use inside a path.
+pub fn encoded(segment: str) -> str {
+    let out = ""
+    std.url.encode_component(mut out, segment)
+    out
+}
+
+/// The `page` query parameter, from 1.
+pub fn page_number(query: str) -> u64 {
+    for pair in query.split("&") {
+        if !pair.starts_with("page=") { continue }
+        let n = std.num.parse_u64(pair[5..pair.len()].clone()) catch {
+            std.Malformed { .. } => 1
+            std.Overflow { .. } => 1
+        }
+        if n >= 1 && n <= 10_000 { return n }
+    }
+    1
 }

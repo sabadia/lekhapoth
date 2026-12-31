@@ -1,0 +1,183 @@
+namespace lekhapoth.web
+
+// The content of each reader page. Everything from the database goes through
+// `html.Buffer`, which escapes it; only Markdown that `md` rendered is written
+// as is, and `md` escapes raw HTML in its input.
+
+pub const PER_PAGE: u64 = 24
+
+priv fn t(lang: lekhapoth.i18n.Lang, msg: lekhapoth.i18n.Msg) -> str { lekhapoth.i18n.tr(lang, msg) }
+
+priv fn base(lang: lekhapoth.i18n.Lang) -> str { "/${lekhapoth.i18n.Lang.code(lang)}" }
+
+priv fn anchor(mut b: html.Buffer, href: str, class: str, label: str) {
+    b.element("a", [("href", href.clone()), ("class", class.clone())], label)
+}
+
+priv fn item_cards(mut b: html.Buffer, lang: lekhapoth.i18n.Lang, items: Vec<lekhapoth.store.Item>) {
+    b.open("ul", [("class", "cards")])
+    for i in 0..items.len() {
+        b.open("li", [])
+        b.open("h3", [])
+        anchor(mut b, "${base(lang)}/read/${encoded(items[i].slug)}", "", items[i].title)
+        b.close("h3")
+        b.element("p", [("class", "meta")], "${lekhapoth.i18n.date(lang, items[i].published_at)} · ${lekhapoth.i18n.number(lang, items[i].word_count)} ${t(lang, .Words)}")
+        if !items[i].synopsis.is_empty() { b.element("p", [], items[i].synopsis) }
+        b.close("li")
+    }
+    b.close("ul")
+}
+
+priv fn series_cards(mut b: html.Buffer, lang: lekhapoth.i18n.Lang, series: Vec<lekhapoth.store.SeriesCard>) {
+    b.open("ul", [("class", "cards")])
+    for i in 0..series.len() {
+        b.open("li", [])
+        b.open("h3", [])
+        anchor(mut b, "${base(lang)}/series/${encoded(series[i].slug)}", "", series[i].name)
+        b.close("h3")
+        let state = t(lang, if series[i].completed { .Completed } else { .Ongoing })
+        b.element("p", [("class", "meta")], "${lekhapoth.i18n.number(lang, series[i].parts)} ${t(lang, .Parts)} · $state")
+        b.close("li")
+    }
+    b.close("ul")
+}
+
+priv fn tag_chips(mut b: html.Buffer, lang: lekhapoth.i18n.Lang, tags: Vec<str>) {
+    b.open("ul", [("class", "chips")])
+    for i in 0..tags.len() {
+        b.open("li", [])
+        anchor(mut b, "${base(lang)}/tag/${encoded(tags[i])}", "", tags[i])
+        b.close("li")
+    }
+    b.close("ul")
+}
+
+pub fn home_content(lang: lekhapoth.i18n.Lang, site: str, latest: Vec<lekhapoth.store.Item>, series: Vec<lekhapoth.store.SeriesCard>) -> str {
+    let b = html.Buffer.new()
+    b.element("h1", [], site)
+    if latest.is_empty() {
+        b.element("p", [("class", "meta")], t(lang, .NothingPublished))
+        return b.to_str()
+    }
+    b.element("h2", [], t(lang, .JustPublished))
+    item_cards(mut b, lang, latest)
+    b.element("h2", [], t(lang, .AllSeries))
+    let shown: Vec<lekhapoth.store.SeriesCard> = []
+    for i in 0..std.num.min(series.len(), 6) { shown.push(series[i].clone()) }
+    series_cards(mut b, lang, shown)
+    anchor(mut b, "${base(lang)}/series", "button", t(lang, .SeeAllSeries))
+    b.to_str()
+}
+
+pub fn series_list_content(lang: lekhapoth.i18n.Lang, series: Vec<lekhapoth.store.SeriesCard>) -> str {
+    let b = html.Buffer.new()
+    b.element("h1", [], t(lang, .AllSeries))
+    if series.is_empty() { b.element("p", [("class", "meta")], t(lang, .NothingPublished)) }
+    series_cards(mut b, lang, series)
+    b.to_str()
+}
+
+pub fn series_content(lang: lekhapoth.i18n.Lang, series: lekhapoth.store.SeriesCard, parts: Vec<lekhapoth.store.Item>) -> str {
+    let b = html.Buffer.new()
+    b.element("h1", [], series.name)
+    let state = t(lang, if series.completed { .Completed } else { .Ongoing })
+    b.element("p", [("class", "meta")], "${lekhapoth.i18n.number(lang, series.parts)} ${t(lang, .Parts)} · $state · ${t(lang, .LastUpdated)} ${lekhapoth.i18n.date(lang, series.latest_at)}")
+    if !series.description.is_empty() { b.element("p", [], series.description) }
+    if !parts.is_empty() {
+        anchor(mut b, "${base(lang)}/read/${encoded(parts[0].slug)}", "button primary", t(lang, .StartReading))
+    }
+    b.element("h2", [], t(lang, .AllParts))
+    item_cards(mut b, lang, parts)
+    b.to_str()
+}
+
+priv fn rendered(body: str, format: str) -> str {
+    let text = lekhapoth.domain.strip_content_metadata(body)
+    if format == "markdown" { return md.to_html(text) }
+    let b = html.Buffer.new()
+    for paragraph in text.split("\n\n") { b.element("p", [], paragraph) }
+    b.to_str()
+}
+
+/// A chapter with its neighbours in `parts`, its series' reading order.
+pub fn read_content(lang: lekhapoth.i18n.Lang, item: lekhapoth.store.Item, series: Option<lekhapoth.store.SeriesCard>, parts: Vec<lekhapoth.store.Item>, tags: Vec<str>) -> str {
+    let b = html.Buffer.new()
+    b.open("article", [])
+    if series is .Some(s) {
+        b.open("p", [("class", "meta")])
+        anchor(mut b, "${base(lang)}/series/${encoded(s.slug)}", "", s.name)
+        b.close("p")
+    }
+    b.element("h1", [], item.title)
+    b.element("p", [("class", "meta")], "${t(lang, .Published)} ${lekhapoth.i18n.date(lang, item.published_at)} · ${lekhapoth.i18n.number(lang, item.word_count)} ${t(lang, .Words)}")
+    b.open("div", [("class", "prose"), ("lang", item.language.clone())])
+    b.raw_trusted(rendered(item.body, item.body_format))
+    b.close("div")
+    b.close("article")
+
+    // An unlisted chapter is in no reading order, so it has no neighbours.
+    let at: Option<u64> = .None
+    for i in 0..parts.len() {
+        if parts[i].id == item.id { at = .Some(i) }
+    }
+    if at is .Some(i) {
+        b.open("nav", [("class", "pager")])
+        if i > 0 {
+            anchor(mut b, "${base(lang)}/read/${encoded(parts[i - 1].slug)}", "button", "← ${t(lang, .PreviousPart)}")
+        } else {
+            b.element("span", [("class", "meta")], t(lang, .NoPreviousPart))
+        }
+        if i + 1 < parts.len() {
+            anchor(mut b, "${base(lang)}/read/${encoded(parts[i + 1].slug)}", "button primary", "${t(lang, .NextPart)} →")
+        } else {
+            b.element("span", [("class", "meta")], t(lang, .LastPart))
+        }
+        b.close("nav")
+    }
+    tag_chips(mut b, lang, tags)
+    b.to_str()
+}
+
+pub fn tags_content(lang: lekhapoth.i18n.Lang, tags: Vec<lekhapoth.store.TagCount>) -> str {
+    let b = html.Buffer.new()
+    b.element("h1", [], t(lang, .Tags))
+    b.open("ul", [("class", "chips")])
+    for i in 0..tags.len() {
+        b.open("li", [])
+        anchor(mut b, "${base(lang)}/tag/${encoded(tags[i].tag)}", "", "${tags[i].tag} (${lekhapoth.i18n.number(lang, tags[i].count)})")
+        b.close("li")
+    }
+    b.close("ul")
+    b.to_str()
+}
+
+/// One page of a tag; `more` says whether another follows.
+pub fn tag_content(lang: lekhapoth.i18n.Lang, tag: str, items: Vec<lekhapoth.store.Item>, number: u64, more: bool) -> str {
+    let b = html.Buffer.new()
+    b.element("h1", [], tag)
+    if items.is_empty() { b.element("p", [("class", "meta")], t(lang, .NoPartsWithTag)) }
+    item_cards(mut b, lang, items)
+    let here = "${base(lang)}/tag/${encoded(tag)}"
+    b.open("nav", [("class", "pager")])
+    if number > 1 { anchor(mut b, "$here?page=${number - 1}", "button", t(lang, .PreviousPage)) }
+    if more { anchor(mut b, "$here?page=${number + 1}", "button", t(lang, .NextPage)) }
+    b.close("nav")
+    b.to_str()
+}
+
+pub fn text_content(title: str, markdown: str) -> str {
+    let b = html.Buffer.new()
+    b.element("h1", [], title)
+    b.open("div", [("class", "prose")])
+    b.raw_trusted(md.to_html(markdown))
+    b.close("div")
+    b.to_str()
+}
+
+pub fn message_content(lang: lekhapoth.i18n.Lang, title: str, body: str) -> str {
+    let b = html.Buffer.new()
+    b.element("h1", [], title)
+    b.element("p", [], body)
+    anchor(mut b, base(lang), "button", t(lang, .BackHome))
+    b.to_str()
+}

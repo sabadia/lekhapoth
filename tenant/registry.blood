@@ -6,7 +6,8 @@ pub linear struct Registry {
     priv data_dir: str,
     priv control: bsqlite.Database,
     priv ids: Vec<str>,
-    priv sites: Vec<bsqlite.Database>,
+    /// Indexed by the `site` that `resolve` returns for a hostname.
+    pub sites: Vec<bsqlite.Database>,
 }
 
 pub enum Resolution {
