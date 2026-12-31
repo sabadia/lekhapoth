@@ -1,0 +1,295 @@
+namespace lekhapoth.domain
+
+// Bangla to Latin "Banglish", ported from the old site's `core/slugs.py`. It is
+// a readable transliteration; the only phonology is the inherent vowel.
+
+/// One written syllable: a consonant cluster and the vowel it carries.
+priv struct Syllable {
+    consonants: Vec<str>,
+    /// The vowel sign or independent vowel, romanized; `None` is the inherent one.
+    vowel: Option<str>,
+    /// The cluster ends in a hasanta or khanda ta: no vowel at all.
+    muted: bool,
+    /// Anusvara or visarga after the syllable.
+    suffix: str,
+}
+
+priv fn consonant(c: u32) -> Option<str> {
+    let roman = match c {
+        0x0995 => "k"
+        0x0996 => "kh"
+        0x0997 => "g"
+        0x0998 => "gh"
+        0x0999 => "ng"
+        0x099A | 0x099B => "ch"
+        0x099C => "j"
+        0x099D => "jh"
+        0x099E => "n"
+        0x099F => "t"
+        0x09A0 => "th"
+        0x09A1 => "d"
+        0x09A2 => "dh"
+        0x09A3 => "n"
+        0x09A4 => "t"
+        0x09A5 => "th"
+        0x09A6 => "d"
+        0x09A7 => "dh"
+        0x09A8 => "n"
+        0x09AA => "p"
+        0x09AB => "f"
+        0x09AC => "b"
+        0x09AD => "bh"
+        0x09AE => "m"
+        0x09AF => "j"
+        0x09B0 => "r"
+        0x09B2 => "l"
+        0x09B6 | 0x09B7 => "sh"
+        0x09B8 => "s"
+        0x09B9 => "h"
+        0x09DC => "r"
+        0x09DD => "rh"
+        0x09DF => "y"
+        // Assamese letters that turn up in Bangla text now and then.
+        0x09F0 => "r"
+        0x09F1 => "w"
+        _ => ""
+    }
+    if roman == "" { .None } else { .Some(roman) }
+}
+
+priv fn vowel_sign(c: u32) -> Option<str> {
+    let roman = match c {
+        0x09BE => "a"
+        0x09BF | 0x09C0 => "i"
+        0x09C1 | 0x09C2 => "u"
+        0x09C3 => "ri"
+        0x09C7 => "e"
+        0x09C8 => "oi"
+        0x09CB => "o"
+        0x09CC => "ou"
+        0x09E2 | 0x09E3 => "li"
+        _ => ""
+    }
+    if roman == "" { .None } else { .Some(roman) }
+}
+
+priv fn independent_vowel(c: u32) -> Option<str> {
+    let roman = match c {
+        0x0985 => "o"
+        0x0986 => "a"
+        0x0987 | 0x0988 => "i"
+        0x0989 | 0x098A => "u"
+        0x098B | 0x09E0 => "ri"
+        0x098C | 0x09E1 => "li"
+        0x098F => "e"
+        0x0990 => "oi"
+        0x0993 => "o"
+        0x0994 => "ou"
+        _ => ""
+    }
+    if roman == "" { .None } else { .Some(roman) }
+}
+
+/// Anusvara and visarga, which follow a syllable.
+priv fn modifier(c: u32) -> Option<str> {
+    match c {
+        0x0982 => .Some("ng")
+        0x0983 => .Some("h")
+        _ => .None
+    }
+}
+
+/// Everything that belongs inside a Bangla word. Digits are their own token.
+priv fn is_word_char(c: u32) -> bool {
+    consonant(c).is_some() || vowel_sign(c).is_some() || independent_vowel(c).is_some() || modifier(c).is_some()
+        || c == KHANDA_TA || c == HASANTA || c == ZWNJ || c == ZWJ || c == 0x0981 || c == 0x09D7
+}
+
+/// Joins a base letter and a following nukta into one code point; a nukta that
+/// follows anything else is dropped.
+priv fn fold_nukta(s: str) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for c in s.chars() {
+        let code: u32 = c
+        if code != NUKTA {
+            out.push(code)
+            continue
+        }
+        if out.len() == 0 { continue }
+        let at = out.len() - 1
+        out[at] = match out[at] {
+            0x09A1 => 0x09DC
+            0x09A2 => 0x09DD
+            0x09AF => 0x09DF
+            other => other
+        }
+    }
+    out
+}
+
+/// Splits one run of Bangla letters into syllables.
+priv fn parse_word(word: [u32]) -> Vec<Syllable> {
+    let syllables: Vec<Syllable> = []
+    let joining = false // the last character was a hasanta inside a cluster
+    for i in 0..word.len() {
+        let c = word[i]
+        // The syllable a sign applies to is always the last one.
+        let has = syllables.len() > 0
+        let last = if has { syllables.len() - 1 } else { 0 }
+        if consonant(c) is .Some(roman) {
+            if has && joining {
+                // Ya-phala reads "y" inside a cluster, not the word-initial "j".
+                syllables[last].consonants.push(if c == 0x09AF { "y" } else { roman })
+                syllables[last].muted = false
+            } else {
+                syllables.push(Syllable { consonants: [roman], vowel: .None, muted: false, suffix: "" })
+            }
+            joining = false
+        } else if c == KHANDA_TA {
+            syllables.push(Syllable { consonants: ["t"], vowel: .None, muted: true, suffix: "" })
+            joining = false
+        } else if c == HASANTA {
+            if has && syllables[last].vowel.is_none() {
+                syllables[last].muted = true
+                // A hasanta followed by ZWNJ is a visible one: it ends the
+                // syllable instead of joining the next consonant.
+                joining = !(i + 1 < word.len() && word[i + 1] == ZWNJ)
+            }
+        } else if vowel_sign(c) is .Some(roman) {
+            if has && syllables[last].vowel.is_none() && !syllables[last].muted {
+                syllables[last].vowel = .Some(roman)
+            }
+            joining = false
+        } else if independent_vowel(c) is .Some(roman) {
+            syllables.push(Syllable { consonants: [], vowel: .Some(roman), muted: false, suffix: "" })
+            joining = false
+        } else if modifier(c) is .Some(roman) {
+            if has {
+                syllables[last].suffix.push(roman)
+            } else {
+                syllables.push(Syllable { consonants: [], vowel: .Some(""), muted: false, suffix: roman })
+            }
+            joining = false
+        } else if c == ZWNJ {
+            joining = false
+        }
+    }
+    syllables
+}
+
+/// Whether a syllable is said with a vowel, its inherent one counted as said.
+priv fn has_vowel(s: Syllable) -> bool {
+    !s.muted && (!is_vowel(s, "") || s.suffix != "")
+}
+
+priv fn is_vowel(s: Syllable, roman: str) -> bool {
+    if s.vowel is .Some(v) { return v == roman }
+    false
+}
+
+/// The inherent vowel of each syllable: "o" if said, "" if dropped. Decided
+/// right to left, so each decision sees the ones after it:
+///
+/// - Word-initial, or before anusvara or visarga: said.
+/// - Word-final: dropped, except after a conjunct.
+/// - Medial, before the vowel letter O: dropped; before another vowel letter: said.
+/// - Medial, before a conjunct: said.
+/// - Medial, between a vowel and a consonant said with one: dropped.
+priv fn inherent_vowels(syllables: [Syllable]) -> Vec<str> {
+    let count = syllables.len()
+    let out: Vec<str> = []
+    for _ in 0..count { out.push("") }
+    loop (left: u64 = count) {
+        if left == 0 { break }
+        let i = left - 1
+        if syllables[i].vowel.is_none() && !syllables[i].muted {
+            out[i] = if syllables[i].suffix != "" || i == 0 {
+                "o"
+            } else if i == count - 1 {
+                if syllables[i].consonants.len() > 1 { "o" } else { "" }
+            } else if syllables[i + 1].consonants.len() == 0 {
+                // Only before O, which often spells a w.
+                if is_vowel(syllables[i + 1], "o") { "" } else { "o" }
+            } else if syllables[i + 1].consonants.len() > 1 {
+                "o"
+            } else {
+                let after_said = match syllables[i + 1].vowel {
+                    .Some(v) => v != "" && !syllables[i + 1].muted
+                    .None => out[i + 1] == "o"
+                }
+                if after_said && has_vowel(syllables[i - 1]) { "" } else { "o" }
+            }
+        }
+        continue(i)
+    }
+    out
+}
+
+/// A syllable's consonants as read: ba-phala is "w" after any consonant but
+/// ma, ba and a reph ra; ksha and gya do not read as their parts.
+priv fn cluster(consonants: [str], index: u64) -> str {
+    let read: Vec<str> = []
+    for i in 0..consonants.len() {
+        let w = i > 0 && consonants[i] == "b" && consonants[i - 1] != "m" && consonants[i - 1] != "b" && consonants[i - 1] != "r"
+        read.push(if w { "w" } else { consonants[i].clone() })
+    }
+    let out = ""
+    let start: u64 = 0
+    if read.len() >= 2 && read[0] == "k" && read[1] == "sh" {
+        out.push(if index == 0 { "kh" } else { "kkh" })
+        start = 2
+    } else if read.len() >= 2 && read[0] == "j" && read[1] == "n" {
+        out.push("gy")
+        start = 2
+    }
+    for i in start..read.len() { out.push(read[i]) }
+    out
+}
+
+priv fn render_word(word: [u32]) -> str {
+    let syllables = parse_word(word)
+    let inherent = inherent_vowels(syllables.view_of())
+    let out = ""
+    for i in 0..syllables.len() {
+        out.push(cluster(syllables[i].consonants.view_of(), i))
+        if !syllables[i].muted {
+            match syllables[i].vowel {
+                .Some(v) => out.push(v)
+                .None => out.push(inherent[i])
+            }
+        }
+        out.push(syllables[i].suffix)
+    }
+    out
+}
+
+/// Bangla to Banglish. Latin is kept without accents, Bangla digits become
+/// ASCII, every other script is dropped, and word breaks come out as spaces.
+pub fn romanize(text: str) -> str {
+    let out = ""
+    let word: Vec<u32> = []
+    for code in fold_nukta(normalize(text)) {
+        if is_word_char(code) {
+            word.push(code)
+            continue
+        }
+        flush_word(mut word, mut out)
+        if code >= 0x09E6 && code <= 0x09EF {
+            std.text.push_scalar(mut out, code - 0x09E6 + '0')
+        } else if code >= 0x0300 && code <= 0x036F {
+            // A combining accent: the letter before it is already written.
+        } else {
+            let latin = latin_base(code)
+            // Punctuation, dashes, dandas and other scripts break words.
+            out.push(if latin == "" { " " } else { latin })
+        }
+    }
+    flush_word(mut word, mut out)
+    out
+}
+
+priv fn flush_word(mut word: Vec<u32>, mut out: str) {
+    if word.len() == 0 { return }
+    out.push(render_word(word.view_of()))
+    word.clear()
+}

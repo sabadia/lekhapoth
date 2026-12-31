@@ -1,0 +1,91 @@
+namespace lekhapoth.domain
+
+// Expected values match the old Python implementation; titles are synthetic.
+
+test "Bangla titles become Banglish slugs" {
+    assert make_slug("গরম চায়ের গল্প", "item") == "gorom-chayer-golpo"
+    assert make_slug("পর্ব ২", "item") == "porbo-2"
+    assert make_slug("নদীর পারে – পর্ব ৫: বৃষ্টি", "item") == "nodir-pare-porbo-5-brishti"
+}
+
+test "the inherent vowel is said or dropped by position" {
+    assert romanize("গরম") == "gorom"
+    assert romanize("পর্ব") == "porbo"
+    assert romanize("করছে") == "korche"
+    assert romanize("আমরা") == "amra"
+    assert romanize("রং") == "rong"
+    assert romanize("সত্য") == "sotyo"
+    assert romanize("ক্ষমা") == "khoma"
+    assert romanize("পক্ষ") == "pokkho"
+    assert romanize("জ্ঞান") == "gyan"
+}
+
+test "both spellings of a nukta letter read the same" {
+    assert romanize("বা\u{09A1}\u{09BC}ি") == "bari"
+    assert romanize("বা\u{09DC}ি") == "bari"
+}
+
+test "Latin keeps its letters without accents and other scripts break words" {
+    assert make_slug("Café ক্লাব 東京 Naïve", "item") == "cafe-klab-naive"
+    assert make_slug("𝐀𝓫 ② ﬁ Ａ", "item") == "ab-2-fi-a"
+    assert romanize("১২৩৪৫৬৭৮৯০") == "1234567890"
+}
+
+test "a slug is cut at a hyphen within 80 characters" {
+    let title = ""
+    for _ in 0..20 { title.push("শরীরের ") }
+    let slug = make_slug(title, "item")
+    assert slug.len() == 80 && slug.ends_with("-shorirer")
+    let long = ""
+    for _ in 0..200 { long.push("x") }
+    assert make_slug(long, "item").len() == 80
+}
+
+test "a title with nothing to romanize takes the fallback" {
+    assert make_slug("", "item") == "item"
+    assert make_slug("— গল্প —", "item") == "golpo"
+    assert make_slug("—!?", "series") == "series"
+    assert make_slug("ঁ", "item") == "item"
+}
+
+test "only lowercase ASCII words and single hyphens are strict" {
+    assert is_strict_slug("porbo-1")
+    for bad in ["", "Porbo-1", "porbo--1", "-porbo", "porbo-", "পর্ব-১"] {
+        assert !is_strict_slug(bad)
+    }
+}
+
+test "a taken slug gets the next free number" {
+    assert unique_slug("porbo-1", { s => s == "porbo-1" || s == "porbo-1-2" })? == "porbo-1-3"
+    assert unique_slug("porbo-2", { _ => false })? == "porbo-2"
+}
+
+test "giving up on a slug is an error" {
+    let got = unique_slug("x", { _ => true }) catch { NoFreeSlug { .. } => "gave up" }
+    assert got == "gave up"
+}
+
+test "an over-long or malformed slug is reported" {
+    assert slug_problems("পর্ব-১").is_empty()
+    assert slug_problems("") == [.Empty]
+    assert slug_problems("Porbo-1") == [.NotLowercase]
+    assert slug_problems("a--b") == [.BadHyphen]
+    assert slug_problems("a b") == [.InvalidCharacter]
+    assert slug_problems("গরম-চায়ের-দোকানে-বসে-থাকা-মানুষ-পর্ব-২") == [.TooLong]
+}
+
+test "a slug for a user list keeps Bangla" {
+    assert slugify("  আমার প্রিয়_গল্প!  ", "list") == "আমার-প্রিয়-গল্প"
+    assert slugify("!!!", "list") == "list"
+}
+
+test "a synopsis drops Markdown and scraper lines and is cut with an ellipsis" {
+    assert plain_synopsis("# series: নদী\n## শিরোনাম\n\n- **প্রথম** `লাইন`", 160) == "শিরোনাম প্রথম লাইন"
+    assert plain_synopsis("abcd efgh", 5) == "abcd…"
+}
+
+test "metadata lines and Unicode space are stripped, words are counted" {
+    assert strip_content_metadata("#\tTags: a, b\n\u{2003}গল্প শুরু\u{a0}") == "গল্প শুরু"
+    assert word_count("এক\u{2003}দুই  তিন\n") == 3
+    assert word_count("") == 0
+}

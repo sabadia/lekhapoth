@@ -1,0 +1,60 @@
+namespace lekhapoth.domain
+
+const NUKTA: u32 = 0x09BC
+const HASANTA: u32 = 0x09CD
+const KHANDA_TA: u32 = 0x09CE
+const ZWNJ: u32 = 0x200C
+const ZWJ: u32 = 0x200D
+const VOWEL_E: u32 = 0x09C7
+
+/// NFC for Bangla: the two-part vowel signs are composed, and the three nukta
+/// letters are split (they are composition exclusions). Other text is unchanged.
+pub fn normalize(s: str) -> str {
+    let out: Vec<u32> = []
+    for c in s.chars() {
+        let code: u32 = c
+        match code {
+            0x09BE | 0x09D7 => {
+                if out.len() > 0 && out[out.len() - 1] == VOWEL_E {
+                    let composed: u32 = if code == 0x09BE { 0x09CB } else { 0x09CC }
+                    out.pop() catch { std.NotFound { .. } => 0 }
+                    out.push(composed)
+                } else {
+                    out.push(code)
+                }
+            }
+            0x09DC => {
+                out.push(0x09A1)
+                out.push(NUKTA)
+            }
+            0x09DD => {
+                out.push(0x09A2)
+                out.push(NUKTA)
+            }
+            0x09DF => {
+                out.push(0x09AF)
+                out.push(NUKTA)
+            }
+            NUKTA => {
+                // Canonical order puts the nukta before any hasanta typed ahead of it.
+                out.push(NUKTA)
+                loop (i: u64 = out.len() - 1) {
+                    if i > 0 && out[i - 1] == HASANTA {
+                        out[i] = HASANTA
+                        out[i - 1] = NUKTA
+                        continue(i - 1)
+                    }
+                    break
+                }
+            }
+            _ => out.push(code)
+        }
+    }
+    text_of(out.view_of())
+}
+
+priv fn text_of(codes: [u32]) -> str {
+    let out = ""
+    for code in codes { std.text.push_scalar(mut out, code) }
+    out
+}
