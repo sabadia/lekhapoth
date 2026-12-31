@@ -110,6 +110,20 @@ pub enum Msg {
     ClearHistory,
     MoveUp,
     NothingSaved,
+    Like,
+    Dislike,
+    Rating,
+    Report,
+    ReportDetails,
+    ReasonIllegal,
+    ReasonNonConsensual,
+    ReasonMinor,
+    ReasonCopyright,
+    ReasonSpam,
+    ReasonOther,
+    Follow,
+    Unfollow,
+    Following,
 }
 
 /// `(Bangla, English)`.
@@ -215,6 +229,20 @@ priv fn both(msg: Msg) -> (str, str) {
         .ClearHistory => ("ইতিহাস মুছুন", "Clear history")
         .MoveUp => ("উপরে তুলুন", "Move up")
         .NothingSaved => ("এখানে এখনও কিছু নেই।", "Nothing here yet.")
+        .Like => ("ভালো লেগেছে", "Like")
+        .Dislike => ("ভালো লাগেনি", "Dislike")
+        .Rating => ("রেটিং", "Rating")
+        .Report => ("অভিযোগ করুন", "Report")
+        .ReportDetails => ("বিস্তারিত (ইচ্ছা হলে)", "Details (optional)")
+        .ReasonIllegal => ("বেআইনি", "Illegal")
+        .ReasonNonConsensual => ("সম্মতি ছাড়া প্রকাশ", "Published without consent")
+        .ReasonMinor => ("অপ্রাপ্তবয়স্ক সংক্রান্ত", "Involves a minor")
+        .ReasonCopyright => ("কপিরাইট", "Copyright")
+        .ReasonSpam => ("স্প্যাম", "Spam")
+        .ReasonOther => ("অন্য কিছু", "Something else")
+        .Follow => ("অনুসরণ করুন", "Follow")
+        .Unfollow => ("অনুসরণ বন্ধ করুন", "Unfollow")
+        .Following => ("অনুসরণ", "Following")
     }
 }
 
@@ -228,5 +256,5 @@ pub fn tr(lang: Lang, msg: Msg) -> str {
 
 /// Every message, for tests that walk them.
 pub fn all_messages() -> Vec<Msg> {
-    [.Home, .Series, .Tags, .Search, .SkipToContent, .ChangeLanguage, .Words, .Part, .CoverImage, .Published, .PreviousPart, .NextPart, .NoPreviousPart, .LastPart, .MoreLikeThis, .JustPublished, .AllSeries, .SeeAllSeries, .SeeAllTags, .NothingPublished, .PreviousPage, .NextPage, .AllParts, .StartReading, .Status, .Ongoing, .Completed, .Parts, .LastUpdated, .NoPartsInSeries, .NoPartsWithTag, .SearchPlaceholder, .Results, .NoResults, .NotFoundTitle, .NotFoundBody, .BackHome, .RemovedTitle, .RemovedBody, .Privacy, .Terms, .About, .AdultMark, .AgeTitle, .AgeBody, .AgeConfirm, .AgeDecline, .SignIn, .SignUp, .SignOut, .Account, .Email, .Password, .YourName, .BadSignIn, .SignUpRules, .SignUpFailed, .TooManyTries, .NoAccount, .HaveAccount, .DeleteAccount, .DeleteWarning, .ForgotPassword, .SendLink, .LinkSent, .LinkExpired, .NewPassword, .ConfirmEmail, .EmailConfirmed, .NotConfirmed, .SendAgain, .VerifySubject, .VerifyMail, .ResetSubject, .ResetMail, .SaveOffline, .RemoveOffline, .Admin, .Users, .Roles, .Suspended, .Suspend, .Activate, .Remove, .AddRole, .NewRole, .RoleName, .RoleRank, .Save, .NotAllowed, .Library, .Favorites, .WatchLater, .History, .NewList, .ListName, .DeleteList, .ClearHistory, .MoveUp, .NothingSaved]
+    [.Home, .Series, .Tags, .Search, .SkipToContent, .ChangeLanguage, .Words, .Part, .CoverImage, .Published, .PreviousPart, .NextPart, .NoPreviousPart, .LastPart, .MoreLikeThis, .JustPublished, .AllSeries, .SeeAllSeries, .SeeAllTags, .NothingPublished, .PreviousPage, .NextPage, .AllParts, .StartReading, .Status, .Ongoing, .Completed, .Parts, .LastUpdated, .NoPartsInSeries, .NoPartsWithTag, .SearchPlaceholder, .Results, .NoResults, .NotFoundTitle, .NotFoundBody, .BackHome, .RemovedTitle, .RemovedBody, .Privacy, .Terms, .About, .AdultMark, .AgeTitle, .AgeBody, .AgeConfirm, .AgeDecline, .SignIn, .SignUp, .SignOut, .Account, .Email, .Password, .YourName, .BadSignIn, .SignUpRules, .SignUpFailed, .TooManyTries, .NoAccount, .HaveAccount, .DeleteAccount, .DeleteWarning, .ForgotPassword, .SendLink, .LinkSent, .LinkExpired, .NewPassword, .ConfirmEmail, .EmailConfirmed, .NotConfirmed, .SendAgain, .VerifySubject, .VerifyMail, .ResetSubject, .ResetMail, .SaveOffline, .RemoveOffline, .Admin, .Users, .Roles, .Suspended, .Suspend, .Activate, .Remove, .AddRole, .NewRole, .RoleName, .RoleRank, .Save, .NotAllowed, .Library, .Favorites, .WatchLater, .History, .NewList, .ListName, .DeleteList, .ClearHistory, .MoveUp, .NothingSaved, .Like, .Dislike, .Rating, .Report, .ReportDetails, .ReasonIllegal, .ReasonNonConsensual, .ReasonMinor, .ReasonCopyright, .ReasonSpam, .ReasonOther, .Follow, .Unfollow, .Following]
 }

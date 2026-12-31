@@ -21,10 +21,13 @@
   var history = Object.keys(ratios).map(function (slug) {
     return slug + ":" + ratios[slug];
   });
-  if (!Array.isArray(favorites) || favorites.length + history.length === 0) return;
+  var follows = (read("followed-series") || []).map(function (entry) {
+    return entry.slug;
+  });
+  if (!Array.isArray(favorites) || favorites.length + history.length + follows.length === 0) return;
   fetch(script.getAttribute("data-action"), {
     method: "POST",
-    body: new URLSearchParams({ favorites: favorites.join(","), history: history.join(",") }),
+    body: new URLSearchParams({ favorites: favorites.join(","), history: history.join(","), follows: follows.join(",") }),
     redirect: "manual",
   }).then(function (response) {
     // A redirect is how the server says the form was taken.
@@ -32,6 +35,7 @@
     localStorage.removeItem("lekha-poth:favorites");
     localStorage.removeItem("lekha-poth:progress");
     localStorage.removeItem("lekha-poth:history");
+    localStorage.removeItem("lekha-poth:followed-series");
     location.reload();
   });
 })();

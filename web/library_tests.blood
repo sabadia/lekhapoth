@@ -90,3 +90,51 @@ test "what a browser kept is merged once, and the order can be changed" {
         assert submit(shared, form("first.example", "/en/library/nonsense", "", session)).response.status == 404
     }
 }
+
+test "votes, follows and reports are a signed-in reader's own" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("social")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let control = lekhapoth.tenant.open_control(dir.path())?
+        defer bsqlite.Database.close(move control)
+        lekhapoth.store.create_tenant(mut control, org("first", "First"), "first.example", 1)?
+        let db = lekhapoth.tenant.open_site(dir.path(), "first")?
+        defer bsqlite.Database.close(move db)
+        seed(mut db)?
+        let shared = std.sync.Shared.new_mutex<App>(serving(dir.path())?)
+        defer std.sync.Shared.release_mutex_with(move shared, { move a => App.close(move a) })
+        let session = member(shared, "one%40x.co")
+        let other = member(shared, "two%40x.co")
+
+        assert submit(shared, form("first.example", "/en/library/react", "slug=one&vote=1", session)).response.status == 303
+        assert submit(shared, form("first.example", "/en/library/react", "slug=one&rating=4", session)).response.status == 303
+        assert submit(shared, form("first.example", "/en/library/react", "slug=one&vote=-1", other)).response.status == 303
+        let seen = shelf_page(shared, "/en/read/one", session).1
+        assert seen.contains("✓ Like 1") && seen.contains("Dislike 1") && seen.contains("★ 4") && seen.contains("Rating (1)")
+        // Taking the vote back keeps the rating.
+        assert submit(shared, form("first.example", "/en/library/react", "slug=one&vote=0", session)).response.status == 303
+        let after = shelf_page(shared, "/en/read/one", session).1
+        assert after.contains("★ 4") && !after.contains("✓ Like")
+
+        assert submit(shared, form("first.example", "/en/library/follow", "type=tag&target=%E0%A6%97%E0%A6%B2%E0%A7%8D%E0%A6%AA&on=1", other)).response.status == 303
+        assert submit(shared, form("first.example", "/en/library/follow", "type=tag&target=nothing&on=1", other)).response.status == 404
+        // `one` was opened by the other reader in no page view, so it is new to them.
+        assert shelf_page(shared, "/en/following", other).1.contains("Title a")
+        assert !shelf_page(shared, "/en/following", session).1.contains("Title a")
+        assert submit(shared, form("first.example", "/en/library/follow", "type=series&target=%E0%A6%A8%E0%A6%A6%E0%A7%80&on=1", other)).response.status == 303
+        assert shelf_page(shared, "/en/following", other).1.contains("Title b")
+
+        assert submit(shared, form("first.example", "/en/library/report", "slug=one&reason=spam&details=why", session)).response.status == 303
+        assert submit(shared, form("first.example", "/en/library/report", "slug=one&reason=boring", session)).response.status == 404
+        let rows = bsqlite.Database.query(mut db, "SELECT count(*) FROM reports WHERE reason = 'spam' AND status = 'open'")?
+        assert rows.len() == 1
+        let counted = if rows.cell(0, 0) is .Some(value) { if value is .Int(n) { n } else { -1 } } else { -1 }
+        assert counted == 1
+
+        lekhapoth.store.set_setting(mut db, "feature.reactions", "false", 2)?
+        lekhapoth.store.set_setting(mut db, "feature.reports", "false", 2)?
+        assert submit(shared, form("first.example", "/en/library/react", "slug=one&vote=1", session)).response.status == 404
+        let off = shelf_page(shared, "/en/read/one", session).1
+        assert !off.contains("/library/react") && !off.contains("/library/report")
+    }
+}
