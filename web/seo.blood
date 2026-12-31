@@ -1,0 +1,110 @@
+namespace lekhapoth.web
+
+// What search engines and feed readers see. Addresses are built from the
+// hostname the request named, which has already matched a tenant.
+
+priv const AI_TRAINING: str = "User-agent: GPTBot\nUser-agent: ClaudeBot\nUser-agent: CCBot\nUser-agent: Google-Extended\nUser-agent: Applebot-Extended\nUser-agent: Bytespider\nUser-agent: meta-externalagent\nDisallow: /\n"
+
+pub fn origin_of(host: str) -> str {
+    "https://${lekhapoth.domain.normalize_host(host) ?? ""}"
+}
+
+priv fn xml(text: str) -> str {
+    text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+}
+
+/// Text as a JSON string that cannot close the `<script>` element around it.
+pub fn script_string(text: str) -> str {
+    std.json.encode(text).replace("<", "\\u003c")
+}
+
+pub fn robots(origin: str) -> str {
+    "User-agent: *\nContent-Signal: search=yes, ai-input=yes, ai-train=no\nAllow: /\nDisallow: /age-ok\n\n$AI_TRAINING\nSitemap: $origin/sitemap.xml\n"
+}
+
+priv fn day_of(unix_ms: i64) -> std.time.Date {
+    std.time.civil_from_days(std.num.clamp(unix_ms / 86_400_000, 0, 2_900_000))
+}
+
+priv fn url_entry(mut out: str, origin: str, path: str, modified_at: i64) {
+    for code in ["bn", "en"] {
+        out.push("<url><loc>${xml("$origin/$code$path")}</loc>")
+        if modified_at > 0 { out.push("<lastmod>${std.time.format_date(day_of(modified_at))}</lastmod>") }
+        for other in ["bn", "en"] {
+            out.push("<xhtml:link rel=\"alternate\" hreflang=\"$other\" href=\"${xml("$origin/$other$path")}\"/>")
+        }
+        out.push("</url>\n")
+    }
+}
+
+pub fn sitemap(origin: str, addresses: Vec<lekhapoth.store.Address>) -> str {
+    let out = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\" xmlns:xhtml=\"http://www.w3.org/1999/xhtml\">\n"
+    for path in ["", "/series", "/tags"] { url_entry(mut out, origin, path, 0) }
+    for i in 0..addresses.len() {
+        url_entry(mut out, origin, "/${addresses[i].kind}/${encoded(addresses[i].slug)}", addresses[i].modified_at)
+    }
+    out.push("</urlset>\n")
+    out
+}
+
+/// An RSS 2.0 date, such as `Thu, 01 Jan 1970 00:00:00 GMT`.
+pub fn rfc822(unix_ms: i64) -> str {
+    let seconds = std.num.clamp(unix_ms / 1000, 0, 250_000_000_000)
+    let days = seconds / 86_400
+    let date = std.time.civil_from_days(days)
+    // Day 0 was a Thursday.
+    let weekdays = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"]
+    let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+    let day: u8 = date.day
+    let month: u8 = date.month
+    "${weekdays[(days % 7).to_u64()]}, ${pad(day.to_i64())} ${months[month.to_u64() - 1]} ${date.year} ${pad(seconds % 86_400 / 3600)}:${pad(seconds % 3600 / 60)}:${pad(seconds % 60)} GMT"
+}
+
+priv fn pad(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+pub fn feed(origin: str, site: str, lang: str, items: Vec<lekhapoth.store.Item>) -> str {
+    let out = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<rss version=\"2.0\"><channel><title>${xml(site)}</title><link>$origin/$lang</link><description>${xml(site)}</description><language>$lang</language>\n"
+    for i in 0..items.len() {
+        let link = xml("$origin/$lang/read/${encoded(items[i].slug)}")
+        out.push("<item><title>${xml(items[i].title)}</title><link>$link</link><guid>$link</guid><pubDate>${rfc822(items[i].published_at)}</pubDate><description>${xml(items[i].synopsis)}</description></item>\n")
+    }
+    out.push("</channel></rss>\n")
+    out
+}
+
+/// The tags every page carries, whatever it shows. `path` is after the language.
+pub fn address_head(origin: str, lang: lekhapoth.i18n.Lang, path: str, site: str, adult: bool, indexed: bool) -> str {
+    let b = html.Buffer.new()
+    let code = lekhapoth.i18n.Lang.code(lang)
+    if !indexed {
+        b.void_element("meta", [("name", "robots"), ("content", "noindex, follow")])
+    } else {
+        b.void_element("link", [("rel", "canonical"), ("href", "$origin/$code$path")])
+        for other in ["bn", "en"] {
+            b.void_element("link", [("rel", "alternate"), ("hreflang", other.clone()), ("href", "$origin/$other$path")])
+        }
+        b.void_element("meta", [("property", "og:url"), ("content", "$origin/$code$path")])
+    }
+    b.void_element("meta", [("property", "og:site_name"), ("content", site.clone())])
+    b.void_element("meta", [("property", "og:locale"), ("content", if code == "bn" { "bn_BD" } else { "en_US" })])
+    b.void_element("link", [("rel", "alternate"), ("type", "application/rss+xml"), ("title", site.clone()), ("href", "/rss.xml")])
+    if adult { b.void_element("meta", [("name", "rating"), ("content", "RTA-5042-1996-1400-1577-RTA")]) }
+    b.to_str()
+}
+
+/// The tags that describe one page. `kind` is a schema.org type.
+pub fn subject_head(kind: str, title: str, description: str, language: str, published_at: i64) -> str {
+    let b = html.Buffer.new()
+    let summary = lekhapoth.domain.plain_synopsis(description, 200)
+    if !summary.is_empty() {
+        b.void_element("meta", [("name", "description"), ("content", summary.clone())])
+        b.void_element("meta", [("property", "og:description"), ("content", summary.clone())])
+    }
+    b.void_element("meta", [("property", "og:title"), ("content", title.clone())])
+    b.void_element("meta", [("property", "og:type"), ("content", if kind == "Article" { "article" } else { "website" })])
+    let data = "{\"@context\":\"https://schema.org\",\"@type\":\"$kind\",\"name\":${script_string(title)},\"headline\":${script_string(title)},\"inLanguage\":${script_string(language)}"
+    if !summary.is_empty() { data.push(",\"description\":${script_string(summary)}") }
+    if published_at > 0 { data.push(",\"datePublished\":\"${std.time.format_date(day_of(published_at))}\"") }
+    b.raw_trusted("<script type=\"application/ld+json\">$data}</script>")
+    b.to_str()
+}
