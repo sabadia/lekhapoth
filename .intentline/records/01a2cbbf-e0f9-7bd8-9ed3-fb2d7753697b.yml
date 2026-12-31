@@ -1,0 +1,35 @@
+schema_version: 1
+id: 01a2cbbf-e0f9-7bd8-9ed3-fb2d7753697b
+status: draft
+created_at: '2026-12-31T10:57:59Z'
+updated_at: '2026-12-31T10:57:59Z'
+affirmed_at: null
+affirmed_by: null
+author:
+  kind: agent
+  name: null
+  tool: claude-code
+goal: Produce the same slugs and synopses as the old site so imported content keeps its URLs
+constraints: []
+rejected: []
+assumptions: []
+falsifier: A title gets a different slug from the old Python implementation
+evidence: []
+links:
+- path: domain/slug.blood
+  start_line: null
+  end_line: null
+- path: domain/romanize.blood
+  start_line: null
+  end_line: null
+- path: domain/bangla.blood
+  start_line: null
+  end_line: null
+- path: domain/text.blood
+  start_line: null
+  end_line: null
+adr: null
+risks: []
+source:
+  kind: flags
+  ref: null

@@ -1,0 +1,193 @@
+namespace lekhapoth.domain
+
+/// Generated slugs stop here, cut at a hyphen.
+pub const MAX_SLUG_LENGTH: u64 = 80
+
+/// An existing slug longer than this, percent-encoded, is unacceptable: file
+/// names stop at 246 bytes, and this leaves room for a prefix and a suffix.
+pub const MAX_ENCODED_BYTES: u64 = 200
+
+/// Give up rather than loop forever on a predicate that never says "free".
+const MAX_SUFFIX: u64 = 10_000
+
+pub struct NoFreeSlug {
+    pub base: str,
+}
+
+/// Why an existing slug is unacceptable.
+@derive(Copy, Eq, Show)
+pub enum SlugProblem {
+    Empty,
+    NotNfc,
+    NotLowercase,
+    InvalidCharacter,
+    BadHyphen,
+    TooLong,
+}
+
+/// At most `limit` bytes of an ASCII slug, cut at a hyphen when there is one.
+priv fn cut(slug: str, limit: u64) -> str {
+    if slug.len() <= limit { return slug.clone() }
+    // A hyphen right after the limit means the last word fits exactly.
+    let at = limit
+    loop (i: u64 = limit) {
+        if slug.byte(i) == '-' {
+            at = i
+            break
+        }
+        if i == 0 { break }
+        continue(i - 1)
+    }
+    trim_hyphens(slug[0..at])
+}
+
+priv fn trim_hyphens(s: str) -> str {
+    let start: u64 = 0
+    let end = s.len()
+    loop (i: u64 = 0) {
+        if i < end && s.byte(i) == '-' {
+            start = i + 1
+            continue(i + 1)
+        }
+        break
+    }
+    loop (i: u64 = end) {
+        if i > start && s.byte(i - 1) == '-' {
+            end = i - 1
+            continue(i - 1)
+        }
+        break
+    }
+    s[start..end].clone()
+}
+
+/// A slug of lowercase ASCII words joined by single hyphens, at most 80
+/// characters and never empty. `fallback` is what a title with nothing
+/// romanizable becomes.
+pub fn make_slug(text: str, fallback: str) -> str {
+    let slug = ""
+    let pending = false // a word break not yet written
+    for c in romanize(text).chars() {
+        let code: u32 = c
+        let lower: u32 = if code >= 'A' && code <= 'Z' { code + 32 } else { code }
+        if (lower >= 'a' && lower <= 'z') || (lower >= '0' && lower <= '9') {
+            if pending && slug.len() > 0 { slug.push("-") }
+            pending = false
+            std.text.push_scalar(mut slug, lower)
+        } else {
+            pending = true
+        }
+    }
+    let bounded = cut(slug, MAX_SLUG_LENGTH)
+    if bounded == "" { fallback.clone() } else { bounded }
+}
+
+pub fn is_strict_slug(slug: str) -> bool {
+    if slug.len() == 0 || slug.len() > MAX_SLUG_LENGTH { return false }
+    let hyphen = true // a slug may not start with one
+    for i in 0..slug.len() {
+        let b = slug.byte(i)
+        if b == '-' {
+            if hyphen { return false }
+            hyphen = true
+        } else if (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') {
+            hyphen = false
+        } else {
+            return false
+        }
+    }
+    !hyphen
+}
+
+/// `base`, else `base-2`, `base-3` and so on, each within 80 characters.
+/// `base` must be a strict slug.
+pub fn unique_slug(base: str, is_taken: |str| -> bool) -> str fails { NoFreeSlug } {
+    if !is_taken(base) { return base.clone() }
+    for n in 2..MAX_SUFFIX {
+        let suffix = "-$n"
+        let room = MAX_SLUG_LENGTH - suffix.len()
+        let stem = cut(base, room)
+        let candidate = "$stem$suffix"
+        if !is_taken(candidate) { return candidate }
+    }
+    fail NoFreeSlug { base: base.clone() }
+}
+
+/// Bytes in the percent-encoded URL segment, as a browser requests it.
+pub fn encoded_length(slug: str) -> u64 {
+    let total: u64 = 0
+    for i in 0..slug.len() {
+        let b = slug.byte(i)
+        let plain = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+            || b == '_' || b == '.' || b == '-' || b == '~'
+        total += if plain { 1 } else { 3 }
+    }
+    total
+}
+
+/// Shortens `slug` to `limit` percent-encoded bytes, at a hyphen when one
+/// fits; a single over-long word is cut by character.
+pub fn cap_encoded(slug: str, limit: u64) -> str {
+    if encoded_length(slug) <= limit { return slug.clone() }
+    let kept = ""
+    for word in slug.split("-") {
+        let candidate = if kept == "" { word.clone() } else { "$kept-$word" }
+        if encoded_length(candidate) > limit { break }
+        kept = candidate
+    }
+    if kept == "" {
+        for c in slug.chars() {
+            let longer = kept.clone()
+            std.text.push_char(mut longer, c)
+            if encoded_length(longer) > limit { break }
+            kept = longer
+        }
+    }
+    trim_hyphens(kept)
+}
+
+/// Letters, marks, numbers and the hyphen. Marks are covered for Bangla and the
+/// Latin combining accents, the scripts this site writes.
+priv fn is_slug_char(c: std.text.Char) -> bool {
+    let code: u32 = c
+    if code == '-' || std.text.is_alphanumeric(c) { return true }
+    (code >= 0x0981 && code <= 0x0983) || code == 0x09BC || (code >= 0x09BE && code <= 0x09C4)
+        || code == 0x09C7 || code == 0x09C8 || (code >= 0x09CB && code <= 0x09CD) || code == 0x09D7
+        || code == 0x09E2 || code == 0x09E3 || code == 0x09FE || (code >= 0x0300 && code <= 0x036F)
+}
+
+/// Why an existing slug may be repaired; empty when it is fine. Slugs are
+/// public URLs and otherwise never change.
+pub fn slug_problems(slug: str) -> Vec<SlugProblem> {
+    if slug == "" { return [.Empty] }
+    let problems: Vec<SlugProblem> = []
+    if normalize(slug) != slug { problems.push(.NotNfc) }
+    if std.text.lower(slug) != slug { problems.push(.NotLowercase) }
+    for c in slug.chars() {
+        if !is_slug_char(c) {
+            problems.push(.InvalidCharacter)
+            break
+        }
+    }
+    if slug.starts_with("-") || slug.ends_with("-") || slug.contains("--") { problems.push(.BadHyphen) }
+    if encoded_length(slug) > MAX_ENCODED_BYTES { problems.push(.TooLong) }
+    problems
+}
+
+/// A slug that keeps Bangla, for user-named things. Never empty.
+pub fn slugify(text: str, fallback: str) -> str {
+    let kept = ""
+    let pending = false
+    for c in std.text.lower(normalize(text)).chars() {
+        let code: u32 = c
+        if std.text.is_whitespace(c) || code == '_' || code == '-' {
+            pending = true
+        } else if is_slug_char(c) {
+            if pending && kept.len() > 0 { kept.push("-") }
+            pending = false
+            std.text.push_char(mut kept, c)
+        }
+    }
+    let capped = cap_encoded(kept, MAX_ENCODED_BYTES)
+    if capped == "" { fallback.clone() } else { capped }
+}

@@ -1,0 +1,170 @@
+namespace lekhapoth.domain
+
+/// Characters in a generated synopsis before it is cut.
+pub const SYNOPSIS_LENGTH: u64 = 160
+
+priv fn is_space(c: u32) -> bool {
+    // Python's `\s`, which also counts the four ASCII separators.
+    (c >= 0x1C && c <= 0x1F) || std.text.is_whitespace(std.text.Char(c))
+}
+
+/// Whether a line is one of the `# series:` or `# tags:` lines the old scraper
+/// wrote into bodies.
+priv fn is_metadata_line(line: str) -> bool {
+    if !line.starts_with("#") { return false }
+    let at: u64 = 1
+    loop (i: u64 = 1) {
+        if i < line.len() && (line.byte(i) == ' ' || line.byte(i) == '\t') {
+            at = i + 1
+            continue(i + 1)
+        }
+        break
+    }
+    let rest = std.text.ascii_lower_str(line[at..line.len()].clone())
+    rest.starts_with("series:") || rest.starts_with("tags:")
+}
+
+priv fn without_metadata(text: str) -> str {
+    let out = ""
+    let first = true
+    for line in text.split("\n") {
+        if !first { out.push("\n") }
+        first = false
+        if !is_metadata_line(line) { out.push(line) }
+    }
+    out
+}
+
+/// Removes the old scraper's metadata lines and the surrounding blank space.
+pub fn strip_content_metadata(text: str) -> str { trim_space(without_metadata(text)) }
+
+/// Trims Unicode whitespace; `str.trim` only trims ASCII.
+priv fn trim_space(text: str) -> str {
+    let out = ""
+    let held = "" // whitespace that is kept only if something follows it
+    for c in text.chars() {
+        let code: u32 = c
+        if is_space(code) {
+            if out.len() > 0 { std.text.push_char(mut held, c) }
+        } else {
+            out.push(held)
+            held.clear()
+            std.text.push_char(mut out, c)
+        }
+    }
+    out
+}
+
+/// Whitespace-separated words.
+pub fn word_count(text: str) -> u64 {
+    let count: u64 = 0
+    let inside = false
+    for c in text.chars() {
+        if is_space(c) {
+            inside = false
+        } else if !inside {
+            inside = true
+            count += 1
+        }
+    }
+    count
+}
+
+priv fn scalars(s: str) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for c in s.chars() {
+        let code: u32 = c
+        out.push(code)
+    }
+    out
+}
+
+/// Drops heading marks (`#` runs and the space after them).
+priv fn without_headings(text: [u32]) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let skipping = false
+    for c in text {
+        if c == '#' {
+            skipping = true
+            continue
+        }
+        if skipping && is_space(c) { continue }
+        skipping = false
+        out.push(c)
+    }
+    out
+}
+
+/// Drops `*`, `__` and backticks.
+priv fn without_emphasis(text: [u32]) -> Vec<u32> {
+    let out: Vec<u32> = []
+    loop (i: u64 = 0) {
+        if i >= text.len() { break }
+        let c = text[i]
+        if c == '_' && i + 1 < text.len() && text[i + 1] == '_' { continue(i + 2) }
+        if c != '*' && c != '`' { out.push(c) }
+        continue(i + 1)
+    }
+    out
+}
+
+/// Drops `-` or `*` list bullets at the start of a line.
+priv fn without_bullets(text: [u32]) -> Vec<u32> {
+    let out: Vec<u32> = []
+    loop (i: u64 = 0) {
+        if i >= text.len() { break }
+        let line_start = i == 0 || text[i - 1] == '\n'
+        if line_start && (text[i] == '-' || text[i] == '*') && i + 1 < text.len() && is_space(text[i + 1]) {
+            let next = i + 1
+            loop (j: u64 = i + 1) {
+                if j < text.len() && is_space(text[j]) {
+                    next = j + 1
+                    continue(j + 1)
+                }
+                break
+            }
+            continue(next)
+        }
+        out.push(text[i])
+        continue(i + 1)
+    }
+    out
+}
+
+/// A preview with the Markdown removed, cut with an ellipsis.
+pub fn plain_synopsis(text: str, max_length: u64) -> str {
+    let marked = scalars(without_metadata(text))
+    let unheaded = without_headings(marked.view_of())
+    let plain = without_emphasis(unheaded.view_of())
+    let cleaned = without_bullets(plain.view_of())
+
+    // Collapse whitespace runs to one space, with none at either end.
+    let flat: Vec<u32> = []
+    let gap = false
+    for c in cleaned {
+        if is_space(c) {
+            gap = true
+        } else {
+            if gap && flat.len() > 0 { flat.push(' ') }
+            gap = false
+            flat.push(c)
+        }
+    }
+
+    let out = ""
+    if flat.len() <= max_length {
+        for c in flat { std.text.push_scalar(mut out, c) }
+        return out
+    }
+    let end = max_length
+    loop (i: u64 = max_length) {
+        if i > 0 && flat[i - 1] == ' ' {
+            end = i - 1
+            continue(i - 1)
+        }
+        break
+    }
+    for i in 0..end { std.text.push_scalar(mut out, flat[i]) }
+    out.push("…")
+    out
+}
