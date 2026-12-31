@@ -1,0 +1,169 @@
+namespace lekhapoth.store
+
+// What a signed-in reader keeps: favourites, watch later, their own lists and
+// what they have read. Every query is by the reader's id, so one reader cannot
+// name another's list.
+
+pub const MAX_LISTS: u64 = 100
+pub const MAX_LIST_ITEMS: u64 = 1000
+
+/// The built-in lists, addressed by these names.
+pub const FAVOURITES: str = "favorites"
+pub const WATCH_LATER: str = "watch-later"
+
+@derive(Eq, Show)
+pub struct ReadingList {
+    pub id: str,
+    pub slug: str,
+    pub name: str,
+    /// Empty for a list the reader made.
+    pub system: str,
+    pub items: i64,
+}
+
+/// A readable item's id, without loading its text.
+pub fn item_id_by_slug(mut db: bsqlite.Database, slug: str, now_ms: i64) -> Option<str> needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let params: Vec<bsqlite.OwnedVal> = [.Int(now_ms), text(slug)]
+    let rows = bsqlite.Database.query_params(mut db, "SELECT i.id FROM content_items i JOIN collections c ON c.id = i.collection_id WHERE $READABLE AND i.slug = ?2", params.view_of())?
+    if rows.is_empty() { return .None }
+    .Some(column(rows, 0, 0)?)
+}
+
+priv fn system_kind(slug: str) -> str {
+    if slug == FAVOURITES { "favorites" } else if slug == WATCH_LATER { "watch_later" } else { "" }
+}
+
+/// Makes the two built-in lists the first time they are needed.
+pub fn ensure_system_lists(mut db: bsqlite.Database, user_id: str, now_ms: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    for (slug, kind) in [(FAVOURITES, "favorites"), (WATCH_LATER, "watch_later")] {
+        let params: Vec<bsqlite.OwnedVal> = [text("$user_id:$kind"), text(user_id), text(kind), text(slug), text(slug), .Int(now_ms), .Int(now_ms)]
+        let _ = bsqlite.Database.exec_params(mut db, "INSERT OR IGNORE INTO user_collections (id, user_id, system_kind, name, slug, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)", params.view_of())?
+    }
+}
+
+priv fn read_list(rows: bsqlite.RowSet, row: u64) -> ReadingList fails { std.Malformed } {
+    ReadingList {
+        id: column(rows, row, 0)?, slug: column(rows, row, 1)?, name: column(rows, row, 2)?,
+        system: column(rows, row, 3)?, items: number(rows, row, 4),
+    }
+}
+
+priv const LIST_COLUMNS: str = "id, slug, name, system_kind, item_count"
+
+/// The reader's lists, the built-in ones first.
+pub fn reading_lists(mut db: bsqlite.Database, user_id: str) -> Vec<ReadingList> needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let params: Vec<bsqlite.OwnedVal> = [text(user_id)]
+    let rows = bsqlite.Database.query_params(mut db, "SELECT $LIST_COLUMNS FROM user_collections WHERE user_id = ? ORDER BY system_kind IS NULL, system_kind, created_at, slug", params.view_of())?
+    let out: Vec<ReadingList> = []
+    for row in 0..rows.len() { out.push(read_list(rows, row)?) }
+    out
+}
+
+pub fn reading_list(mut db: bsqlite.Database, user_id: str, slug: str) -> Option<ReadingList> needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let params: Vec<bsqlite.OwnedVal> = [text(user_id), text(slug)]
+    let rows = bsqlite.Database.query_params(mut db, "SELECT $LIST_COLUMNS FROM user_collections WHERE user_id = ? AND slug = ?", params.view_of())?
+    if rows.is_empty() { return .None }
+    .Some(read_list(rows, 0)?)
+}
+
+/// Adds a list of the reader's own. `false` when the name is taken or they have
+/// too many.
+pub fn create_list(mut db: bsqlite.Database, user_id: str, id: str, slug: str, name: str, now_ms: i64) -> bool needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    if !system_kind(slug).is_empty() || reading_list(mut db, user_id, slug)?.is_some() { return false }
+    if reading_lists(mut db, user_id)?.len() >= MAX_LISTS { return false }
+    let params: Vec<bsqlite.OwnedVal> = [text(id), text(user_id), text(name), text(slug), .Int(now_ms), .Int(now_ms)]
+    let _ = bsqlite.Database.exec_params(mut db, "INSERT INTO user_collections (id, user_id, name, slug, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)", params.view_of())?
+    true
+}
+
+/// Removes a list the reader made; the built-in ones stay.
+pub fn delete_list(mut db: bsqlite.Database, user_id: str, slug: str) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let params: Vec<bsqlite.OwnedVal> = [text(user_id), text(slug)]
+    let _ = bsqlite.Database.exec_params(mut db, "DELETE FROM user_collections WHERE user_id = ? AND slug = ? AND system_kind IS NULL", params.view_of())?
+}
+
+priv fn recount(mut db: bsqlite.Database, list: ReadingList, item_id: str, now_ms: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let params: Vec<bsqlite.OwnedVal> = [.Int(now_ms), text(list.id)]
+    let _ = bsqlite.Database.exec_params(mut db, "UPDATE user_collections SET item_count = (SELECT count(*) FROM user_collection_items WHERE collection_id = ?2), updated_at = ?1 WHERE id = ?2", params.view_of())?
+    // Favourites are a public counter; other lists are private and have none.
+    if list.system != "favorites" { return }
+    let again: Vec<bsqlite.OwnedVal> = [text(item_id), .Int(now_ms)]
+    let _ = bsqlite.Database.exec_params(mut db, "INSERT INTO item_stats (item_id, favorite_count, updated_at) VALUES (?1, (SELECT count(*) FROM user_collection_items i JOIN user_collections c ON c.id = i.collection_id WHERE i.item_id = ?1 AND c.system_kind = 'favorites'), ?2) ON CONFLICT (item_id) DO UPDATE SET favorite_count = excluded.favorite_count, updated_at = excluded.updated_at", again.view_of())?
+}
+
+/// Puts an item on a list, at its end, or takes it off.
+pub fn set_listed(mut db: bsqlite.Database, list: ReadingList, item_id: str, on: bool, now_ms: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    if on {
+        if list.items.to_u64() >= MAX_LIST_ITEMS { return }
+        let params: Vec<bsqlite.OwnedVal> = [text(list.id), text(item_id), text(list.id), .Int(now_ms)]
+        let _ = bsqlite.Database.exec_params(mut db, "INSERT OR IGNORE INTO user_collection_items (collection_id, item_id, position, added_at) VALUES (?, ?, (SELECT coalesce(max(position), 0) + 1 FROM user_collection_items WHERE collection_id = ?), ?)", params.view_of())?
+    } else {
+        let params: Vec<bsqlite.OwnedVal> = [text(list.id), text(item_id)]
+        let _ = bsqlite.Database.exec_params(mut db, "DELETE FROM user_collection_items WHERE collection_id = ? AND item_id = ?", params.view_of())?
+    }
+    recount(mut db, list, item_id, now_ms)?
+}
+
+/// The slugs of the lists an item is on.
+pub fn lists_holding(mut db: bsqlite.Database, user_id: str, item_id: str) -> Vec<str> needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let params: Vec<bsqlite.OwnedVal> = [text(user_id), text(item_id)]
+    let rows = bsqlite.Database.query_params(mut db, "SELECT c.slug FROM user_collection_items i JOIN user_collections c ON c.id = i.collection_id WHERE c.user_id = ? AND i.item_id = ?", params.view_of())?
+    let out: Vec<str> = []
+    for row in 0..rows.len() { out.push(column(rows, row, 0)?) }
+    out
+}
+
+priv fn listed_columns() -> str { ITEM_COLUMNS.replace("i.body,", "NULL,") }
+
+/// A list's items in order. One no longer readable is left out, not removed.
+pub fn list_contents(mut db: bsqlite.Database, list_id: str, now_ms: i64) -> Vec<Item> needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let params: Vec<bsqlite.OwnedVal> = [.Int(now_ms), text(list_id)]
+    let columns = listed_columns()
+    let rows = bsqlite.Database.query_params(mut db, "SELECT $columns FROM user_collection_items u JOIN content_items i ON i.id = u.item_id JOIN collections c ON c.id = i.collection_id WHERE $READABLE AND u.collection_id = ?2 ORDER BY u.position, u.added_at, i.id LIMIT 1000", params.view_of())?
+    let out: Vec<Item> = []
+    for row in 0..rows.len() { out.push(read_item(rows, row)?) }
+    out
+}
+
+/// Moves an item one place towards the top of its list.
+pub fn move_up(mut db: bsqlite.Database, list_id: str, item_id: str) needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let params: Vec<bsqlite.OwnedVal> = [text(list_id)]
+    let rows = bsqlite.Database.query_params(mut db, "SELECT item_id FROM user_collection_items WHERE collection_id = ? ORDER BY position, added_at, item_id", params.view_of())?
+    let order: Vec<str> = []
+    for row in 0..rows.len() { order.push(column(rows, row, 0)?) }
+    let at: u64 = 0
+    for i in 0..order.len() {
+        if order[i] == item_id { at = i }
+    }
+    if at == 0 { return }
+    // Renumbered whole, so positions left equal by an import are put right.
+    for i in 0..order.len() {
+        let place = if i == at { i - 1 } else if i + 1 == at { i + 1 } else { i }
+        let change: Vec<bsqlite.OwnedVal> = [.Int(place.to_i64()), text(list_id), text(order[i])]
+        let _ = bsqlite.Database.exec_params(mut db, "UPDATE user_collection_items SET position = ? WHERE collection_id = ? AND item_id = ?", change.view_of())?
+    }
+}
+
+/// Records that the reader opened an item. `counted` is false for history
+/// carried over from a browser, which is not a new view.
+pub fn record_view(mut db: bsqlite.Database, user_id: str, item_id: str, progress: f64, counted: bool, now_ms: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let step: i64 = if counted { 1 } else { 0 }
+    let params: Vec<bsqlite.OwnedVal> = [text(user_id), text(item_id), .Real(progress), .Int(now_ms), .Int(step)]
+    let _ = bsqlite.Database.exec_params(mut db, "INSERT INTO user_history (user_id, item_id, progress, first_viewed_at, last_viewed_at, view_count) VALUES (?1, ?2, ?3, ?4, ?4, 1) ON CONFLICT (user_id, item_id) DO UPDATE SET progress = max(progress, ?3), last_viewed_at = max(last_viewed_at, ?4), view_count = view_count + ?5", params.view_of())?
+}
+
+/// What the reader last read, newest first.
+pub fn reading_history(mut db: bsqlite.Database, user_id: str, limit: u64, now_ms: i64) -> Vec<Item> needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let params: Vec<bsqlite.OwnedVal> = [.Int(now_ms), text(user_id), .Int(limit.to_i64())]
+    let columns = listed_columns()
+    let rows = bsqlite.Database.query_params(mut db, "SELECT $columns FROM user_history h JOIN content_items i ON i.id = h.item_id JOIN collections c ON c.id = i.collection_id WHERE $READABLE AND h.user_id = ?2 ORDER BY h.last_viewed_at DESC, i.id LIMIT ?3", params.view_of())?
+    let out: Vec<Item> = []
+    for row in 0..rows.len() { out.push(read_item(rows, row)?) }
+    out
+}
+
+/// Forgets one item, or everything when `item_id` is empty.
+pub fn clear_history(mut db: bsqlite.Database, user_id: str, item_id: str) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let params: Vec<bsqlite.OwnedVal> = [text(user_id), text(item_id)]
+    let _ = bsqlite.Database.exec_params(mut db, "DELETE FROM user_history WHERE user_id = ?1 AND (?2 = '' OR item_id = ?2)", params.view_of())?
+}
