@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.3.0](https://github.com/sabadia/lekhapoth/compare/v0.2.0...v0.3.0) (2026-12-31)
+
+
+### Features
+
+* add search for Bangla and English ([#80](https://github.com/sabadia/lekhapoth/issues/80)) ([be7ec04](https://github.com/sabadia/lekhapoth/commit/be7ec04ced4c32b1f712c3dc425263a61f539647acb49f131819fe14be7040be)), refs [#24](https://github.com/sabadia/lekhapoth/issues/24)
+* add the age gate and adult labelling ([#82](https://github.com/sabadia/lekhapoth/issues/82)) ([3c7b7b1](https://github.com/sabadia/lekhapoth/commit/3c7b7b1eeb0133fbc4a6e9447508649d4936f65ee4872e9b79c390f19854643f)), refs [#81](https://github.com/sabadia/lekhapoth/issues/81)
+* add the Bangla and English message catalogue ([#76](https://github.com/sabadia/lekhapoth/issues/76)) ([8209820](https://github.com/sabadia/lekhapoth/commit/820982041ba9753dc329472931d6309dfab4a7ca306a944f09f32f1fad338965)), refs [#20](https://github.com/sabadia/lekhapoth/issues/20)
+* add the page layout, styles and Bangla font ([#77](https://github.com/sabadia/lekhapoth/issues/77)) ([da9873f](https://github.com/sabadia/lekhapoth/commit/da9873f96768d55c5fb10679a589a973f1fafbe0501d7afd06a4e7b8d4ee187e)), refs [#21](https://github.com/sabadia/lekhapoth/issues/21)
+* add the public /api/v1 with rate limits ([#79](https://github.com/sabadia/lekhapoth/issues/79)) ([6c581bd](https://github.com/sabadia/lekhapoth/commit/6c581bdfb3a4fd85f37b4f66dbab03254cdd959f387ba04b08b93ea4dbdd89b3)), refs [#23](https://github.com/sabadia/lekhapoth/issues/23)
+* add the reader pages in Bangla and English ([#78](https://github.com/sabadia/lekhapoth/issues/78)) ([a2c76a8](https://github.com/sabadia/lekhapoth/commit/a2c76a8dfbd09eca500d28bc9247082e25dbe6ef283f088cc920a9b4132160f9)), refs [#22](https://github.com/sabadia/lekhapoth/issues/22)
+
+
+### Bug Fixes
+
+* import the dump line by line ([#74](https://github.com/sabadia/lekhapoth/issues/74)) ([df0999f](https://github.com/sabadia/lekhapoth/commit/df0999fcacbc7d40e7855ba25720868093d96f0986b87d91619cf5d1efb5f17f)), refs [#73](https://github.com/sabadia/lekhapoth/issues/73)
+
 ## [0.2.0](https://github.com/sabadia/lekhapoth/compare/v0.1.1...v0.2.0) (2026-12-31)
 
 
