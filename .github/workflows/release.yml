@@ -65,8 +65,8 @@ jobs:
           BLOOD_CPU: generic # the VPS CPU may be older than the runner's
         run: |
           mkdir dist
-          blood build lekhapoth.main -o dist/lekhapoth
-          dist/lekhapoth
+          blood build lekhapoth.main -o dist/lekhapoth version
+          dist/lekhapoth version
           tar -czf "lekhapoth-linux-$ARCH.tar.gz" -C dist lekhapoth
           sha256sum "lekhapoth-linux-$ARCH.tar.gz" > "SHA256SUMS-$ARCH.txt"
       - env:

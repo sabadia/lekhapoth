@@ -7,7 +7,10 @@
       "include-component-in-tag": false,
       "bump-minor-pre-major": true,
       "initial-version": "0.1.0",
-      "extra-files": [{ "type": "generic", "path": "package.blood" }]
+      "extra-files": [
+        { "type": "generic", "path": "package.blood" },
+        { "type": "generic", "path": "main.blood" }
+      ]
     }
   }
 }
