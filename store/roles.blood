@@ -1,0 +1,159 @@
+namespace lekhapoth.store
+
+// Roles, who holds them, and the list of a tenant's users.
+
+pub struct Role {
+    pub id: str,
+    pub name: str,
+    pub rank: i64,
+    pub system: bool,
+    pub permissions: Vec<str>,
+}
+
+pub struct UserSummary {
+    pub id: str,
+    pub email: str,
+    pub display_name: str,
+    pub active: bool,
+}
+
+priv fn role_permissions(mut db: bsqlite.Database, role_id: str) -> Vec<str> needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let params: Vec<bsqlite.OwnedVal> = [text(role_id)]
+    let rows = bsqlite.Database.query_params(mut db, "SELECT permission FROM role_permissions WHERE role_id = ? ORDER BY permission", params.view_of())?
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while rows.cell(i, 0).is_some() {
+        out.push(column(rows, i, 0)?)
+        i += 1
+    }
+    out
+}
+
+priv fn roles_from(mut db: bsqlite.Database, rows: bsqlite.RowSet) -> Vec<Role> needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let out: Vec<Role> = []
+    let i: u64 = 0
+    while rows.cell(i, 0).is_some() {
+        let id = column(rows, i, 0)?
+        let name = column(rows, i, 1)?
+        // The owner holds everything, whatever its rows say.
+        let held = if name == lekhapoth.domain.OWNER_ROLE { lekhapoth.domain.permissions() } else { role_permissions(mut db, id)? }
+        out.push(Role { id, name, rank: number(rows, i, 2), system: number(rows, i, 3) == 1, permissions: held })
+        i += 1
+    }
+    out
+}
+
+pub fn all_roles(mut db: bsqlite.Database) -> Vec<Role> needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let rows = bsqlite.Database.query(mut db, "SELECT id, name, rank, is_system FROM roles ORDER BY rank DESC, name")?
+    roles_from(mut db, rows)?
+}
+
+pub fn roles_of(mut db: bsqlite.Database, user_id: str) -> Vec<Role> needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let params: Vec<bsqlite.OwnedVal> = [text(user_id)]
+    let rows = bsqlite.Database.query_params(mut db, "SELECT r.id, r.name, r.rank, r.is_system FROM user_roles u JOIN roles r ON r.id = u.role_id WHERE u.user_id = ? ORDER BY r.rank DESC, r.name", params.view_of())?
+    roles_from(mut db, rows)?
+}
+
+pub fn role_by_id(mut db: bsqlite.Database, id: str) -> Option<Role> needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    for role in all_roles(mut db)? {
+        if role.id == id { return .Some(role.clone()) }
+    }
+    .None
+}
+
+pub fn actor_of(mut db: bsqlite.Database, user_id: str) -> lekhapoth.domain.Actor needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let rank: i64 = 0
+    let held: Vec<str> = []
+    for role in roles_of(mut db, user_id)? {
+        rank = std.num.max(rank, role.rank)
+        for code in role.permissions {
+            if !held.contains(code.clone()) { held.push(code.clone()) }
+        }
+    }
+    lekhapoth.domain.Actor { user_id: user_id.clone(), rank, permissions: held }
+}
+
+priv fn role_id_named(mut db: bsqlite.Database, name: str) -> Option<str> needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let params: Vec<bsqlite.OwnedVal> = [text(name)]
+    let rows = bsqlite.Database.query_params(mut db, "SELECT id FROM roles WHERE name = ?", params.view_of())?
+    if rows.cell(0, 0).is_none() { return .None }
+    .Some(column(rows, 0, 0)?)
+}
+
+priv fn put_permissions(mut db: bsqlite.Database, role_id: str, held: Vec<str>) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let params: Vec<bsqlite.OwnedVal> = [text(role_id)]
+    let _ = bsqlite.Database.exec_params(mut db, "DELETE FROM role_permissions WHERE role_id = ?", params.view_of())?
+    for code in held {
+        let row: Vec<bsqlite.OwnedVal> = [text(role_id), text(code)]
+        let _ = bsqlite.Database.exec_params(mut db, "INSERT INTO role_permissions (role_id, permission) VALUES (?, ?)", row.view_of())?
+    }
+}
+
+/// Creates or replaces a custom or system role. `false` when the name is taken
+/// by another role.
+pub fn save_role(mut db: bsqlite.Database, id: str, name: str, rank: i64, held: Vec<str>) -> bool needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    if role_id_named(mut db, name)? is .Some(other) {
+        if other != id { return false }
+    }
+    let params: Vec<bsqlite.OwnedVal> = [text(id), text(name), .Int(rank)]
+    let _ = bsqlite.Database.exec_params(mut db, "INSERT INTO roles (id, name, rank) VALUES (?, ?, ?) ON CONFLICT (id) DO UPDATE SET name = excluded.name, rank = excluded.rank", params.view_of())?
+    put_permissions(mut db, id, held)?
+    true
+}
+
+pub fn delete_role(mut db: bsqlite.Database, id: str) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let params: Vec<bsqlite.OwnedVal> = [text(id)]
+    let _ = bsqlite.Database.exec_params(mut db, "DELETE FROM roles WHERE id = ? AND is_system = 0", params.view_of())?
+}
+
+/// Adds the system roles a tenant does not have. A role that exists, imported
+/// ones included, is left as it is.
+pub fn ensure_system_roles(mut db: bsqlite.Database) needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    for role in lekhapoth.domain.system_roles() {
+        if role_id_named(mut db, role.name)?.is_some() { continue }
+        let id = "system-${role.name}"
+        let params: Vec<bsqlite.OwnedVal> = [text(id), text(role.name), .Int(role.rank)]
+        let _ = bsqlite.Database.exec_params(mut db, "INSERT INTO roles (id, name, rank, is_system) VALUES (?, ?, ?, 1)", params.view_of())?
+        put_permissions(mut db, id, role.permissions)?
+    }
+}
+
+pub fn grant_role(mut db: bsqlite.Database, user_id: str, role_id: str, by: str, now_ms: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let params: Vec<bsqlite.OwnedVal> = [text(user_id), text(role_id), .Int(now_ms), optional(by)]
+    let _ = bsqlite.Database.exec_params(mut db, "INSERT INTO user_roles (user_id, role_id, granted_at, granted_by) VALUES (?, ?, ?, ?) ON CONFLICT (user_id, role_id) DO NOTHING", params.view_of())?
+}
+
+pub fn revoke_role(mut db: bsqlite.Database, user_id: str, role_id: str) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let params: Vec<bsqlite.OwnedVal> = [text(user_id), text(role_id)]
+    let _ = bsqlite.Database.exec_params(mut db, "DELETE FROM user_roles WHERE user_id = ? AND role_id = ?", params.view_of())?
+}
+
+/// Makes the user with this address the tenant's owner. `false` when nobody has
+/// registered with it.
+pub fn make_owner(mut db: bsqlite.Database, email: str, now_ms: i64) -> bool needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let .Some(user) = user_by_email(mut db, email)? else { return false }
+    ensure_system_roles(mut db)?
+    let .Some(role) = role_id_named(mut db, lekhapoth.domain.OWNER_ROLE)? else { return false }
+    grant_role(mut db, user.id, role, "", now_ms)?
+    true
+}
+
+/// Suspends or reactivates a user. A deleted one stays deleted.
+pub fn set_user_active(mut db: bsqlite.Database, user_id: str, active: bool, now_ms: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let params: Vec<bsqlite.OwnedVal> = [text(if active { "active" } else { "suspended" }), .Int(now_ms), text(user_id)]
+    let _ = bsqlite.Database.exec_params(mut db, "UPDATE users SET status = ?, updated_at = ? WHERE id = ? AND status <> 'deleted'", params.view_of())?
+}
+
+/// A page of users whose name or address holds `q`, newest first.
+pub fn find_users(mut db: bsqlite.Database, q: str, limit: u64, offset: u64) -> Vec<UserSummary> needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let wanted = std.text.ascii_lower_str(q)
+    let params: Vec<bsqlite.OwnedVal> = [text(wanted), text(wanted), text(wanted), .Int(limit.to_i64()), .Int(offset.to_i64())]
+    let rows = bsqlite.Database.query_params(mut db, "SELECT id, email, display_name, status FROM users WHERE status <> 'deleted' AND (? = '' OR instr(email, ?) > 0 OR instr(lower(display_name), ?) > 0) ORDER BY created_at DESC, id LIMIT ? OFFSET ?", params.view_of())?
+    let out: Vec<UserSummary> = []
+    let i: u64 = 0
+    while rows.cell(i, 0).is_some() {
+        out.push(UserSummary { id: column(rows, i, 0)?, email: column(rows, i, 1)?, display_name: column(rows, i, 2)?, active: column(rows, i, 3)? == "active" })
+        i += 1
+    }
+    out
+}

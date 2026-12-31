@@ -1,0 +1,140 @@
+namespace lekhapoth.web
+
+priv fn hidden_field(mut b: html.Buffer, name: str, value: str) {
+    b.void_element("input", [("type", "hidden"), ("name", name.clone()), ("value", value.clone())])
+}
+
+/// A one-button form that posts `action` about a user and perhaps a role.
+priv fn user_action(mut b: html.Buffer, lang: lekhapoth.i18n.Lang, action: str, user_id: str, role_id: str, label: str) {
+    b.open("form", [("class", "inline"), ("method", "post"), ("action", "${base(lang)}/admin/users")])
+    hidden_field(mut b, "action", action)
+    hidden_field(mut b, "user", user_id)
+    if !role_id.is_empty() { hidden_field(mut b, "role", role_id) }
+    b.element("button", [("class", "button"), ("type", "submit")], label)
+    b.close("form")
+}
+
+pub fn admin_home_content(lang: lekhapoth.i18n.Lang, actor: lekhapoth.domain.Actor) -> str {
+    let b = html.Buffer.new()
+    b.element("h1", [], t(lang, .Admin))
+    b.open("ul", [])
+    if lekhapoth.domain.can(actor, "user.manage") {
+        b.open("li", [])
+        anchor(mut b, "${base(lang)}/admin/users", "", t(lang, .Users))
+        b.close("li")
+    }
+    if lekhapoth.domain.can(actor, "user.role.grant") {
+        b.open("li", [])
+        anchor(mut b, "${base(lang)}/admin/roles", "", t(lang, .Roles))
+        b.close("li")
+    }
+    b.close("ul")
+    b.to_str()
+}
+
+/// The users of a page, each with the roles they hold and what the actor may
+/// change. `held` is in the order of `users`.
+pub fn admin_users_content(lang: lekhapoth.i18n.Lang, actor: lekhapoth.domain.Actor, users: Vec<lekhapoth.store.UserSummary>, held: Vec<Vec<lekhapoth.store.Role>>, roles: Vec<lekhapoth.store.Role>, q: str, number: u64, more: bool) -> str {
+    let b = html.Buffer.new()
+    b.element("h1", [], t(lang, .Users))
+    b.open("form", [("class", "search"), ("method", "get"), ("action", "${base(lang)}/admin/users")])
+    b.void_element("input", [("type", "search"), ("name", "q"), ("value", q.clone()), ("maxlength", "200"), ("aria-label", t(lang, .Search))])
+    b.element("button", [("class", "button"), ("type", "submit")], t(lang, .Search))
+    b.close("form")
+    for i in 0..users.len() {
+        let user = users[i].clone()
+        let rank: i64 = 0
+        for role in held[i] {
+            rank = std.num.max(rank, role.rank)
+        }
+        let reachable = lekhapoth.domain.may_manage_user(actor, user.id, rank)
+        b.open("section", [("class", "person")])
+        b.element("h2", [], user.display_name)
+        b.element("p", [("class", "meta")], if user.active { user.email.clone() } else { "${user.email} · ${t(lang, .Suspended)}" })
+        for role in held[i] {
+            b.open("p", [])
+            b.text("${role.name} ")
+            if reachable && lekhapoth.domain.may_manage_role(actor, role.rank, role.permissions) {
+                user_action(mut b, lang, "revoke", user.id, role.id, t(lang, .Remove))
+            }
+            b.close("p")
+        }
+        if reachable {
+            b.open("form", [("class", "inline"), ("method", "post"), ("action", "${base(lang)}/admin/users")])
+            hidden_field(mut b, "action", "grant")
+            hidden_field(mut b, "user", user.id)
+            b.open("select", [("name", "role"), ("aria-label", t(lang, .Roles))])
+            for role in roles {
+                if lekhapoth.domain.may_manage_role(actor, role.rank, role.permissions) {
+                    b.element("option", [("value", role.id.clone())], role.name)
+                }
+            }
+            b.close("select")
+            b.element("button", [("class", "button"), ("type", "submit")], t(lang, .AddRole))
+            b.close("form")
+            user_action(mut b, lang, if user.active { "suspend" } else { "activate" }, user.id, "", t(lang, if user.active { .Suspend } else { .Activate }))
+        }
+        b.close("section")
+    }
+    b.open("p", [])
+    let query = "q=${encoded(q)}&page="
+    if number > 1 { anchor(mut b, "${base(lang)}/admin/users?$query${number - 1}", "button", t(lang, .PreviousPage)) }
+    if more { anchor(mut b, "${base(lang)}/admin/users?$query${number + 1}", "button", t(lang, .NextPage)) }
+    b.close("p")
+    b.to_str()
+}
+
+/// The form of one role; an empty `id` makes a new one. Only permissions the
+/// actor holds can be ticked.
+priv fn role_form(mut b: html.Buffer, lang: lekhapoth.i18n.Lang, actor: lekhapoth.domain.Actor, id: str, name: str, rank: i64, held: Vec<str>, system: bool) {
+    b.open("form", [("class", "account"), ("method", "post"), ("action", "${base(lang)}/admin/roles")])
+    if !id.is_empty() { hidden_field(mut b, "id", id) }
+    b.open("label", [])
+    b.text(t(lang, .RoleName))
+    if system {
+        b.void_element("input", [("type", "text"), ("name", "name"), ("value", name.clone()), ("readonly", "readonly")])
+    } else {
+        b.void_element("input", [("type", "text"), ("name", "name"), ("value", name.clone()), ("maxlength", "40"), ("required", "required")])
+    }
+    b.close("label")
+    b.open("label", [])
+    b.text(t(lang, .RoleRank))
+    b.void_element("input", [("type", "number"), ("name", "rank"), ("value", "$rank"), ("min", "0"), ("max", "${actor.rank - 1}"), ("required", "required")])
+    b.close("label")
+    b.open("fieldset", [])
+    for code in actor.permissions {
+        b.open("label", [("class", "tick")])
+        if held.contains(code.clone()) {
+            b.void_element("input", [("type", "checkbox"), ("name", "p_$code"), ("checked", "checked")])
+        } else {
+            b.void_element("input", [("type", "checkbox"), ("name", "p_$code")])
+        }
+        b.text(code)
+        b.close("label")
+    }
+    b.close("fieldset")
+    b.element("button", [("class", "button primary"), ("type", "submit"), ("name", "action"), ("value", "save")], t(lang, .Save))
+    if !id.is_empty() && !system {
+        b.element("button", [("class", "button"), ("type", "submit"), ("name", "action"), ("value", "delete")], t(lang, .Remove))
+    }
+    b.close("form")
+}
+
+pub fn admin_roles_content(lang: lekhapoth.i18n.Lang, actor: lekhapoth.domain.Actor, roles: Vec<lekhapoth.store.Role>) -> str {
+    let b = html.Buffer.new()
+    b.element("h1", [], t(lang, .Roles))
+    for role in roles {
+        b.open("section", [("class", "person")])
+        b.element("h2", [], role.name)
+        if lekhapoth.domain.may_manage_role(actor, role.rank, role.permissions) {
+            role_form(mut b, lang, actor, role.id, role.name, role.rank, role.permissions, role.system)
+        } else {
+            b.element("p", [("class", "meta")], std.text.join(role.permissions, ", "))
+        }
+        b.close("section")
+    }
+    b.element("h2", [], t(lang, .NewRole))
+    let none: Vec<str> = []
+    role_form(mut b, lang, actor, "", "", 0, none, false)
+    b.to_str()
+}

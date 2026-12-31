@@ -1,0 +1,29 @@
+schema_version: 1
+id: 01a2cc9b-f37f-7310-99f1-279f942c45c0
+status: draft
+created_at: '2026-12-31T14:58:22Z'
+updated_at: '2026-12-31T14:58:22Z'
+affirmed_at: null
+affirmed_by: null
+author:
+  kind: human
+  name: null
+  tool: null
+goal: Readers keep favourites, read-later, their own lists and history, and bring over what the old site stored in the browser
+constraints: []
+rejected: []
+assumptions: []
+falsifier: ''
+evidence: []
+links:
+- path: web/library.blood
+  start_line: null
+  end_line: null
+- path: store/library.blood
+  start_line: null
+  end_line: null
+adr: null
+risks: []
+source:
+  kind: flags
+  ref: null

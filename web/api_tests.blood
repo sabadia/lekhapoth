@@ -87,11 +87,14 @@ test "one caller running wild is refused without affecting others" {
         let app = serving(dir.path())?
         defer App.close(move app)
 
-        for _ in 0..API_PER_MINUTE {
-            assert respond(mut app, "first.example", "/api/v1/tags", "", "192.0.2.1").response.status == 200
+        // Time stands still, so the budget cannot refill on a slow machine.
+        provide { std.sys.Clock.Fixed } {
+            for _ in 0..API_PER_MINUTE {
+                assert respond(mut app, "first.example", "/api/v1/tags", "", "192.0.2.1").response.status == 200
+            }
+            let refused = respond(mut app, "first.example", "/api/v1/tags", "", "192.0.2.1").response
+            assert refused.status == 429 && http.Response.header(refused, "retry-after") is .Some(_)
+            assert respond(mut app, "first.example", "/api/v1/tags", "", "192.0.2.2").response.status == 200
         }
-        let refused = respond(mut app, "first.example", "/api/v1/tags", "", "192.0.2.1").response
-        assert refused.status == 429 && http.Response.header(refused, "retry-after") is .Some(_)
-        assert respond(mut app, "first.example", "/api/v1/tags", "", "192.0.2.2").response.status == 200
     }
 }

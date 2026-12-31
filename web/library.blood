@@ -1,0 +1,215 @@
+namespace lekhapoth.web
+
+// The reader's own shelf: lists, history and what a browser kept before there
+// were accounts. These forms only read and write, so they are answered at once
+// and never queue behind password hashing.
+
+/// The largest library form; an import carries up to `MAX_IMPORT` addresses.
+pub const LIBRARY_FORM_BYTES: u64 = 262_144
+pub const MAX_IMPORT: u64 = 5000
+pub const HISTORY_SHOWN: u64 = 100
+/// Against the per-caller budget of 300 a minute.
+priv const WRITE_WEIGHT: u64 = 2
+
+/// `/{lang}/library/{action}` as its parts.
+pub fn library_action(path: str) -> Option<(lekhapoth.i18n.Lang, str)> {
+    let parts = path.split("/")
+    if parts.len() != 4 || !parts[0].is_empty() || parts[2] != "library" { return .None }
+    let .Some(lang) = lekhapoth.i18n.parse_lang(parts[1]) else { return .None }
+    .Some((lang, parts[3].clone()))
+}
+
+priv fn see_other(location: str) -> http.Response {
+    let response = secured(http.Response.with_header(http.Response.text(303, ""), "location", location), "text/plain; charset=utf-8")
+    http.Response.with_header(move response, "cache-control", "private, no-store")
+}
+
+/// The signed-in reader of this request, if any.
+priv fn reader(mut db: bsqlite.Database, cookie: str, now_ms: i64) -> Option<lekhapoth.store.User> needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let token = session_token(cookie)
+    if token.is_empty() { return .None }
+    lekhapoth.store.session_user(mut db, token_hash(token), now_ms)?
+}
+
+/// Takes over what a browser kept: favourites and how far each item was read.
+/// A merge, so doing it twice or from a second browser loses nothing.
+priv fn import_library(mut db: bsqlite.Database, user_id: str, body: str, now_ms: i64) needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let favourites = form_field(body, "favorites").split(",")
+    let history = form_field(body, "history").split(",")
+    if favourites.len() + history.len() > MAX_IMPORT { return }
+    // One transaction: thousands of separate commits would stall every page.
+    let _ = bsqlite.Database.exec(mut db, "BEGIN IMMEDIATE")?
+    errdefer {
+        let _ = try bsqlite.Database.exec(mut db, "ROLLBACK")
+    }
+    lekhapoth.store.ensure_system_lists(mut db, user_id, now_ms)?
+    for i in 0..favourites.len() {
+        if favourites[i].is_empty() { continue }
+        let .Some(item) = lekhapoth.store.item_id_by_slug(mut db, favourites[i], now_ms)? else { continue }
+        // Read again each time: the list's size is what bounds it.
+        let .Some(list) = lekhapoth.store.reading_list(mut db, user_id, lekhapoth.store.FAVOURITES)? else { continue }
+        lekhapoth.store.set_listed(mut db, list, item, true, now_ms)?
+    }
+    for i in 0..history.len() {
+        let pair = history[i].split(":")
+        if pair.len() != 2 || pair[0].is_empty() { continue }
+        let parsed: Option<f64> = try std.num.parse_f64(pair[1])
+        let .Some(given) = parsed else { continue }
+        let progress = if given >= 0.0 && given <= 1.0 { given } else { 0.0 }
+        let .Some(item) = lekhapoth.store.item_id_by_slug(mut db, pair[0], now_ms)? else { continue }
+        lekhapoth.store.record_view(mut db, user_id, item, progress, false, now_ms)?
+    }
+    let _ = bsqlite.Database.exec(mut db, "COMMIT")?
+}
+
+/// Carries out one form. `.None` when there is no such action.
+priv fn act(mut db: bsqlite.Database, user_id: str, action: str, body: str, now_ms: i64) -> Option<()> needs { std.sys.Fs, std.sys.Random } fails { bsqlite.Error, std.Malformed, std.os.Errno } {
+    let slug = form_field(body, "slug")
+    let list_slug = form_field(body, "list")
+    if action == "save" || action == "up" {
+        lekhapoth.store.ensure_system_lists(mut db, user_id, now_ms)?
+        let .Some(list) = lekhapoth.store.reading_list(mut db, user_id, list_slug)? else { return .None }
+        let .Some(item) = lekhapoth.store.item_id_by_slug(mut db, slug, now_ms)? else { return .None }
+        if action == "up" {
+            lekhapoth.store.move_up(mut db, list.id, item)?
+        } else {
+            lekhapoth.store.set_listed(mut db, list, item, form_field(body, "on") != "0", now_ms)?
+        }
+    } else if action == "create" {
+        let name = form_field(body, "name").trim().clone()
+        if !name.is_empty() && name.len() <= 200 {
+            let id = random_id()?
+            let _ = lekhapoth.store.create_list(mut db, user_id, id, lekhapoth.domain.slugify(name, "list"), name, now_ms)?
+        }
+    } else if action == "delete" {
+        lekhapoth.store.delete_list(mut db, user_id, list_slug)?
+    } else if action == "forget" {
+        if slug.is_empty() {
+            lekhapoth.store.clear_history(mut db, user_id, "")?
+        } else {
+            let .Some(item) = lekhapoth.store.item_id_by_slug(mut db, slug, now_ms)? else { return .None }
+            lekhapoth.store.clear_history(mut db, user_id, item)?
+        }
+    } else if action == "import" {
+        import_library(mut db, user_id, body, now_ms)?
+    } else {
+        return .None
+    }
+    .Some(())
+}
+
+/// The answer to a library form.
+priv fn library_answer(mut app: App, sent: Submission, lang: lekhapoth.i18n.Lang, action: str) -> Answer needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } {
+    try {
+        let resolved = lekhapoth.tenant.Registry.resolve(mut app.registry, sent.host)?
+        let .Active { tenant, site } = resolved else { return answer(plain(404, "not found"), "", .Unmatched) }
+        if !same_origin(sent.origin, sent.host) { return answer(plain(403, "forbidden"), tenant.id, .Library) }
+        let code = lekhapoth.i18n.Lang.code(lang)
+        let now_ms = std.sys.Clock.wall().ns / 1_000_000
+        let .Some(user) = reader(mut app.registry.sites[site], sent.cookie, now_ms)? else {
+            return answer(see_other("/$code/signin"), tenant.id, .Library)
+        }
+        if throttled(mut app, "write ${tenant.id} ${user.id}", WRITE_WEIGHT, std.sys.Clock.now()) > 0 {
+            return answer(plain(429, "too many changes, try again in a minute"), tenant.id, .Library)
+        }
+        if act(mut app.registry.sites[site], user.id, action, sent.body, now_ms)?.is_none() {
+            return answer(plain(404, "not found"), tenant.id, .Unmatched)
+        }
+        let next = form_field(sent.body, "next")
+        let back = if next.is_empty() { "/$code/library" } else { safe_next(next) }
+        answer(see_other(back), tenant.id, .Library)
+    } catch {
+        _ => {
+            std.sys.Stdio.eprintln("library change failed: internal error")
+            answer(plain(500, "internal error"), "", .Unmatched)
+        }
+    }
+}
+
+priv fn button_form(mut b: html.Buffer, lang: lekhapoth.i18n.Lang, action: str, fields: Vec<(str, str)>, label: str) {
+    b.open("form", [("class", "inline"), ("method", "post"), ("action", "${base(lang)}/library/$action")])
+    for i in 0..fields.len() {
+        b.void_element("input", [("type", "hidden"), ("name", fields[i].0.clone()), ("value", fields[i].1.clone())])
+    }
+    b.element("button", [("class", "button"), ("type", "submit")], label)
+    b.close("form")
+}
+
+priv fn list_title(lang: lekhapoth.i18n.Lang, list: lekhapoth.store.ReadingList) -> str {
+    if list.slug == lekhapoth.store.FAVOURITES { return t(lang, .Favorites) }
+    if list.slug == lekhapoth.store.WATCH_LATER { return t(lang, .WatchLater) }
+    list.name.clone()
+}
+
+/// The buttons under a chapter for a signed-in reader.
+pub fn reading_actions(lang: lekhapoth.i18n.Lang, slug: str, lists: Vec<lekhapoth.store.ReadingList>, holding: Vec<str>) -> str {
+    let b = html.Buffer.new()
+    b.open("div", [("class", "actions")])
+    let here = "${base(lang)}/read/${encoded(slug)}"
+    for i in 0..lists.len() {
+        let on = holding.contains(lists[i].slug)
+        let title = list_title(lang, lists[i])
+        let label = if on { "✓ $title" } else { "+ $title" }
+        button_form(mut b, lang, "save", [("slug", slug.clone()), ("list", lists[i].slug.clone()), ("on", if on { "0" } else { "1" }), ("next", here.clone())], label)
+    }
+    b.close("div")
+    b.to_str()
+}
+
+priv fn shelf_items(mut b: html.Buffer, lang: lekhapoth.i18n.Lang, items: Vec<lekhapoth.store.Item>, action: str, list: str, next: str) {
+    b.open("ul", [("class", "cards")])
+    for i in 0..items.len() {
+        b.open("li", [])
+        b.open("h3", [])
+        anchor(mut b, "${base(lang)}/read/${encoded(items[i].slug)}", "", items[i].title)
+        b.close("h3")
+        if action == "forget" {
+            button_form(mut b, lang, "forget", [("slug", items[i].slug.clone()), ("next", next.clone())], t(lang, .Remove))
+        } else {
+            if i > 0 { button_form(mut b, lang, "up", [("slug", items[i].slug.clone()), ("list", list.clone()), ("next", next.clone())], t(lang, .MoveUp)) }
+            button_form(mut b, lang, "save", [("slug", items[i].slug.clone()), ("list", list.clone()), ("on", "0"), ("next", next.clone())], t(lang, .Remove))
+        }
+        b.close("li")
+    }
+    b.close("ul")
+}
+
+/// The reader's lists and history.
+pub fn library_content(lang: lekhapoth.i18n.Lang, lists: Vec<lekhapoth.store.ReadingList>, history: Vec<lekhapoth.store.Item>) -> str {
+    let b = html.Buffer.new()
+    b.element("h1", [], t(lang, .Library))
+    b.open("ul", [("class", "cards")])
+    for i in 0..lists.len() {
+        b.open("li", [])
+        b.open("h3", [])
+        anchor(mut b, "${base(lang)}/library/lists/${encoded(lists[i].slug)}", "", list_title(lang, lists[i]))
+        b.close("h3")
+        b.element("p", [("class", "meta")], "${lekhapoth.i18n.number(lang, lists[i].items)} ${t(lang, .Parts)}")
+        b.close("li")
+    }
+    b.close("ul")
+    b.open("form", [("class", "search"), ("method", "post"), ("action", "${base(lang)}/library/create")])
+    b.void_element("input", [("type", "text"), ("name", "name"), ("maxlength", "100"), ("required", "required"), ("placeholder", t(lang, .ListName)), ("aria-label", t(lang, .ListName))])
+    b.element("button", [("class", "button"), ("type", "submit")], t(lang, .NewList))
+    b.close("form")
+    b.element("h2", [], t(lang, .History))
+    if history.is_empty() {
+        b.element("p", [("class", "meta")], t(lang, .NothingSaved))
+    } else {
+        shelf_items(mut b, lang, history, "forget", "", "${base(lang)}/library")
+        button_form(mut b, lang, "forget", [], t(lang, .ClearHistory))
+    }
+    // Moves what the old site kept in this browser into the account.
+    b.element("script", [("src", "/assets/library-import.js?v=${lekhapoth.VERSION}"), ("defer", "defer"), ("data-action", "${base(lang)}/library/import")], "")
+    b.to_str()
+}
+
+/// One list and what is on it.
+pub fn list_content(lang: lekhapoth.i18n.Lang, list: lekhapoth.store.ReadingList, items: Vec<lekhapoth.store.Item>) -> str {
+    let b = html.Buffer.new()
+    b.element("h1", [], list_title(lang, list))
+    if items.is_empty() { b.element("p", [("class", "meta")], t(lang, .NothingSaved)) }
+    shelf_items(mut b, lang, items, "save", list.slug, "${base(lang)}/library/lists/${encoded(list.slug)}")
+    if list.system.is_empty() { button_form(mut b, lang, "delete", [("list", list.slug.clone())], t(lang, .DeleteList)) }
+    b.to_str()
+}

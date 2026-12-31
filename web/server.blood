@@ -126,7 +126,16 @@ priv fn page_response(mut db: bsqlite.Database, lang: lekhapoth.i18n.Lang, page:
                 let parts = lekhapoth.store.series_parts(mut db, item.collection_id, now_ms)?
                 let series = lekhapoth.store.series_of(mut db, item.collection_id, now_ms)?
                 let head = subject_head("Article", item.title, item.synopsis, item.language, item.published_at)
-                return shown(200, lang, site, "/read/${encoded(slug)}", item.title, read_content(lang, item, series, parts, tags), head)
+                let content = read_content(lang, item, series, parts, tags)
+                let actions = ""
+                if reader(mut db, cookie, now_ms)? is .Some(user) {
+                    lekhapoth.store.record_view(mut db, user.id, item.id, 0.0, true, now_ms)?
+                    lekhapoth.store.ensure_system_lists(mut db, user.id, now_ms)?
+                    let lists = lekhapoth.store.reading_lists(mut db, user.id)?
+                    let holding = lekhapoth.store.lists_holding(mut db, user.id, item.id)?
+                    actions = reading_actions(lang, slug, lists, holding)
+                }
+                return shown(200, lang, site, "/read/${encoded(slug)}", item.title, "$content$actions", head)
             }
             if lekhapoth.store.current_slug(mut db, "item", slug)? is .Some(new) { return moved(lang, "/read/${encoded(new)}") }
             if lekhapoth.store.was_removed(mut db, slug)? {
@@ -154,6 +163,20 @@ priv fn page_response(mut db: bsqlite.Database, lang: lekhapoth.i18n.Lang, page:
                 return redirect("/${lekhapoth.i18n.Lang.code(lang)}/signin")
             }
             shown(200, lang, site, "/account", lekhapoth.i18n.tr(lang, .Account), account_content(lang, user.display_name, user.email))
+        }
+        .Admin { section } => admin_page(mut db, lang, site, section, query, cookie, now_ms)?
+        .Library => {
+            let .Some(user) = reader(mut db, cookie, now_ms)? else { return redirect("/${lekhapoth.i18n.Lang.code(lang)}/signin") }
+            lekhapoth.store.ensure_system_lists(mut db, user.id, now_ms)?
+            let lists = lekhapoth.store.reading_lists(mut db, user.id)?
+            let history = lekhapoth.store.reading_history(mut db, user.id, HISTORY_SHOWN, now_ms)?
+            shown(200, lang, site, "/library", lekhapoth.i18n.tr(lang, .Library), library_content(lang, lists, history))
+        }
+        .ReadingList { slug } => {
+            let .Some(user) = reader(mut db, cookie, now_ms)? else { return redirect("/${lekhapoth.i18n.Lang.code(lang)}/signin") }
+            let .Some(list) = lekhapoth.store.reading_list(mut db, user.id, slug)? else { return not_found(lang, site) }
+            let items = lekhapoth.store.list_contents(mut db, list.id, now_ms)?
+            shown(200, lang, site, "/library/lists/${encoded(slug)}", lekhapoth.i18n.tr(lang, .Library), list_content(lang, list, items))
         }
         .Tags => {
             let tags = lekhapoth.store.listed_tags(mut db, now_ms)?
@@ -237,14 +260,16 @@ pub fn respond(mut app: App, host: str, path: str, query: str = "", client: str 
                         let now_ms = std.sys.Clock.wall().ns / 1_000_000
                         let response = page_response(mut app.registry.sites[site], lang, page, query, title, now_ms, cookie)?
                         if response.status == 200 || response.status == 404 || response.status == 410 {
-                            let personal = page is .SignIn || page is .SignUp || page is .Account
+                            let personal = page is .SignIn || page is .SignUp || page is .Account || page is .Admin { .. } || page is .Library || page is .ReadingList { .. }
                             let indexed = response.status == 200 && page != .Search && !personal
                             let number = page_number(query)
                             let here = "${page_path(page)}${if number > 1 && page is .Tag { .. } { "?page=$number" } else { "" }}"
                             let head = address_head(origin_of(host), lang, here, title, tenant.rating == .Adult, indexed)
                             response = with_head(move response, head)?
                         }
-                        if page is .SignIn || page is .SignUp || page is .Account {
+                        // A signed-in reader's chapter carries their own buttons.
+                        let own = page is .Read { .. } && !session_token(cookie).is_empty()
+                        if own || page is .SignIn || page is .SignUp || page is .Account || page is .Admin { .. } || page is .Library || page is .ReadingList { .. } {
                             response = http.Response.with_header(move response, "cache-control", "private, no-store")
                         }
                         // The legal pages can be read before agreeing to them.
@@ -297,6 +322,9 @@ priv fn page_path(page: Page) -> str {
         .SignUp => "/signup"
         .SignOut => "/signout"
         .Account => "/account"
+        .Admin { section } => if section.is_empty() { "/admin" } else { "/admin/$section" }
+        .Library => "/library"
+        .ReadingList { slug } => "/library/lists/${encoded(slug)}"
         .Text { name } => "/$name"
     }
 }
@@ -341,6 +369,9 @@ priv fn route_of(page: Page) -> lekhapoth.observe.Route {
         .SignUp => .Auth
         .SignOut => .Auth
         .Account => .Auth
+        .Admin { .. } => .Admin
+        .Library => .Library
+        .ReadingList { .. } => .Library
     }
 }
 
@@ -374,7 +405,7 @@ priv fn submission(req: http.Request) -> Option<Submission> {
 priv fn posted(app: std.sync.Shared<std.sync.Mutex<App>>, req: http.Request) -> http.Response needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } {
     let .Some(sent) = submission(req) else { return plain(400, "bad request") }
     let start = std.sys.Clock.now()
-    let got = submit(app, sent)
+    let got = if is_admin_path(sent.path) { admin_submit(app, sent) } else { submit(app, sent) }
     let finished = lekhapoth.observe.Request {
         tenant: got.tenant.clone(), route: got.route, status: got.response.status,
         duration_ms: (std.sys.Clock.now() - start) / 1_000_000,
@@ -394,13 +425,19 @@ layer Site(app: std.sync.Shared<std.sync.Mutex<App>>): http.Exchange needs { std
     fn routes(mut rb: http.RouterBuilder) fails { http.RouteConflict } {
         rb.add_with_plan(.Get, "/", 1, http.BodyPlan.Discard)?
         rb.add_with_plan(.Get, "/*rest", 2, http.BodyPlan.Discard)?
+        // Library forms are short database writes, answered without a worker.
+        rb.add_with_plan(.Post, "/bn/library/*rest", 4, http.BodyPlan.Buffer { max_bytes: Option<u64>.Some(LIBRARY_FORM_BYTES) })?
+        rb.add_with_plan(.Post, "/en/library/*rest", 5, http.BodyPlan.Buffer { max_bytes: Option<u64>.Some(LIBRARY_FORM_BYTES) })?
+        // A path with a POST route of its own needs its GET declared too.
+        rb.add_with_plan(.Get, "/bn/library/*rest", 6, http.BodyPlan.Discard)?
+        rb.add_with_plan(.Get, "/en/library/*rest", 7, http.BodyPlan.Discard)?
         rb.add_with_plan(.Post, "/*rest", 3, http.BodyPlan.Worker { max_bytes: Option<u64>.Some(4096) })?
     }
 
     fn handle(meta: http.RequestMeta, mut req: http.Request, body: http.CompletedBody) -> http.Outcome {
         if http.unmatched_response(req) is .Some(unmatched) { return .Reply(unmatched) }
         // Reached only with no worker threads; normally `Forms` takes these.
-        if meta.route_id == 3 { return .Reply(posted(app, req)) }
+        if meta.route_id >= 3 && meta.route_id <= 5 { return .Reply(posted(app, req)) }
         let host = (req.header("host") ?? "").clone()
         let decoded: Option<str> = try std.text.from_utf8_slice(req.path())
         let .Some(path) = decoded else { return .Reply(plain(400, "bad request")) }

@@ -68,3 +68,15 @@ per-visitor budget, and each address has its own budget as well.
 A chapter has a "Save for offline" button. It keeps a copy of the chapter text
 only, up to 5 chapters, on the reader's device; the service worker stores no
 page the server sends. Browsers allow this only over HTTPS.
+
+## Admin
+
+Register on the tenant's own site, then on the server:
+
+```sh
+~/lekhapoth/current/lekhapoth user owner ~/lekhapoth/data ID you@example.org
+```
+
+The admin is at `/bn/admin` and `/en/admin`. An owner can give others a role
+below their own; a role never carries a permission its maker lacks, and the
+owner role can only be given from the command line.

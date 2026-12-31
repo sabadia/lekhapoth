@@ -72,6 +72,29 @@ pub enum Msg {
     HaveAccount,
     SaveOffline,
     RemoveOffline,
+    Admin,
+    Users,
+    Roles,
+    Suspended,
+    Suspend,
+    Activate,
+    Remove,
+    AddRole,
+    NewRole,
+    RoleName,
+    RoleRank,
+    Save,
+    NotAllowed,
+    Library,
+    Favorites,
+    WatchLater,
+    History,
+    NewList,
+    ListName,
+    DeleteList,
+    ClearHistory,
+    MoveUp,
+    NothingSaved,
 }
 
 /// `(Bangla, English)`.
@@ -139,6 +162,29 @@ priv fn both(msg: Msg) -> (str, str) {
         .HaveAccount => ("আগে থেকেই অ্যাকাউন্ট আছে? সাইন ইন করুন", "Already have an account? Sign in")
         .SaveOffline => ("অফলাইনে রাখুন", "Save for offline")
         .RemoveOffline => ("অফলাইন থেকে সরান", "Remove offline copy")
+        .Admin => ("পরিচালনা", "Admin")
+        .Users => ("ব্যবহারকারী", "Users")
+        .Roles => ("ভূমিকা", "Roles")
+        .Suspended => ("স্থগিত", "Suspended")
+        .Suspend => ("স্থগিত করুন", "Suspend")
+        .Activate => ("আবার চালু করুন", "Reactivate")
+        .Remove => ("সরান", "Remove")
+        .AddRole => ("ভূমিকা দিন", "Add role")
+        .NewRole => ("নতুন ভূমিকা", "New role")
+        .RoleName => ("ভূমিকার নাম", "Role name")
+        .RoleRank => ("পদমর্যাদা", "Rank")
+        .Save => ("সংরক্ষণ করুন", "Save")
+        .NotAllowed => ("এই পরিবর্তন করার অনুমতি আপনার নেই, অথবা তথ্য ঠিক নেই।", "You are not allowed to make this change, or a value is not right.")
+        .Library => ("আমার লাইব্রেরি", "My library")
+        .Favorites => ("প্রিয়", "Favourites")
+        .WatchLater => ("পরে পড়ব", "Read later")
+        .History => ("পড়ার ইতিহাস", "Reading history")
+        .NewList => ("নতুন তালিকা", "New list")
+        .ListName => ("তালিকার নাম", "List name")
+        .DeleteList => ("তালিকা মুছুন", "Delete list")
+        .ClearHistory => ("ইতিহাস মুছুন", "Clear history")
+        .MoveUp => ("উপরে তুলুন", "Move up")
+        .NothingSaved => ("এখানে এখনও কিছু নেই।", "Nothing here yet.")
     }
 }
 
@@ -152,5 +198,5 @@ pub fn tr(lang: Lang, msg: Msg) -> str {
 
 /// Every message, for tests that walk them.
 pub fn all_messages() -> Vec<Msg> {
-    [.Home, .Series, .Tags, .Search, .SkipToContent, .ChangeLanguage, .Words, .Part, .CoverImage, .Published, .PreviousPart, .NextPart, .NoPreviousPart, .LastPart, .MoreLikeThis, .JustPublished, .AllSeries, .SeeAllSeries, .SeeAllTags, .NothingPublished, .PreviousPage, .NextPage, .AllParts, .StartReading, .Status, .Ongoing, .Completed, .Parts, .LastUpdated, .NoPartsInSeries, .NoPartsWithTag, .SearchPlaceholder, .Results, .NoResults, .NotFoundTitle, .NotFoundBody, .BackHome, .RemovedTitle, .RemovedBody, .Privacy, .Terms, .About, .AdultMark, .AgeTitle, .AgeBody, .AgeConfirm, .AgeDecline, .SignIn, .SignUp, .SignOut, .Account, .Email, .Password, .YourName, .BadSignIn, .SignUpRules, .SignUpFailed, .TooManyTries, .NoAccount, .HaveAccount, .SaveOffline, .RemoveOffline]
+    [.Home, .Series, .Tags, .Search, .SkipToContent, .ChangeLanguage, .Words, .Part, .CoverImage, .Published, .PreviousPart, .NextPart, .NoPreviousPart, .LastPart, .MoreLikeThis, .JustPublished, .AllSeries, .SeeAllSeries, .SeeAllTags, .NothingPublished, .PreviousPage, .NextPage, .AllParts, .StartReading, .Status, .Ongoing, .Completed, .Parts, .LastUpdated, .NoPartsInSeries, .NoPartsWithTag, .SearchPlaceholder, .Results, .NoResults, .NotFoundTitle, .NotFoundBody, .BackHome, .RemovedTitle, .RemovedBody, .Privacy, .Terms, .About, .AdultMark, .AgeTitle, .AgeBody, .AgeConfirm, .AgeDecline, .SignIn, .SignUp, .SignOut, .Account, .Email, .Password, .YourName, .BadSignIn, .SignUpRules, .SignUpFailed, .TooManyTries, .NoAccount, .HaveAccount, .SaveOffline, .RemoveOffline, .Admin, .Users, .Roles, .Suspended, .Suspend, .Activate, .Remove, .AddRole, .NewRole, .RoleName, .RoleRank, .Save, .NotAllowed, .Library, .Favorites, .WatchLater, .History, .NewList, .ListName, .DeleteList, .ClearHistory, .MoveUp, .NothingSaved]
 }

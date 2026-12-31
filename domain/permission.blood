@@ -1,0 +1,84 @@
+namespace lekhapoth.domain
+
+// What a tenant's staff may do. The codes are the old site's, so imported roles
+// keep their meaning, plus `settings.manage` for a tenant's own configuration.
+
+/// Every permission there is.
+pub fn permissions() -> Vec<str> {
+    [
+        "content.create", "content.update", "content.update.any", "content.publish", "content.takedown",
+        "content.restore", "content.bundle", "collection.create", "collection.update", "collection.delete",
+        "media.upload", "media.delete", "library.manage", "user.manage", "user.role.grant", "cache.purge",
+        "audit.read", "analytics.read", "moderation.read", "moderation.action", "system.admin",
+        "system.ratelimit.bypass", "settings.manage",
+    ]
+}
+
+/// The role that can do everything and cannot be changed or granted on the web.
+pub const OWNER_ROLE: str = "owner"
+
+/// The rank of the owner; every other role is below it.
+pub const OWNER_RANK: i64 = 100
+
+/// A role every tenant starts with.
+pub struct SystemRole {
+    pub name: str,
+    pub rank: i64,
+    pub permissions: Vec<str>,
+}
+
+pub fn system_roles() -> Vec<SystemRole> {
+    let admin: Vec<str> = []
+    for code in permissions() {
+        if code != "user.role.grant" && code != "system.admin" { admin.push(code.clone()) }
+    }
+    [
+        SystemRole { name: OWNER_ROLE, rank: OWNER_RANK, permissions: permissions() },
+        SystemRole { name: "admin", rank: 80, permissions: admin },
+        SystemRole {
+            name: "editor", rank: 60,
+            permissions: ["content.create", "content.update", "content.publish", "collection.create", "collection.update", "media.upload", "library.manage"],
+        },
+        SystemRole {
+            name: "moderator", rank: 40,
+            permissions: ["content.update.any", "content.takedown", "content.restore", "audit.read", "moderation.read", "moderation.action", "library.manage"],
+        },
+        SystemRole { name: "member", rank: 10, permissions: ["library.manage"] },
+    ]
+}
+
+/// What one user may do in one tenant.
+pub struct Actor {
+    pub user_id: str,
+    /// The highest rank of their roles, 0 with none.
+    pub rank: i64,
+    pub permissions: Vec<str>,
+}
+
+pub fn can(actor: Actor, permission: str) -> bool {
+    actor.permissions.contains(permission.clone())
+}
+
+/// Whether the actor may see the admin at all: any permission beyond their own
+/// library.
+pub fn is_staff(actor: Actor) -> bool {
+    for held in actor.permissions {
+        if held != "library.manage" { return true }
+    }
+    false
+}
+
+/// A role may be created, changed, granted or taken away only when it ranks
+/// below the actor and holds nothing the actor lacks.
+pub fn may_manage_role(actor: Actor, rank: i64, held: Vec<str>) -> bool {
+    if !can(actor, "user.role.grant") || rank >= actor.rank { return false }
+    for code in held {
+        if !can(actor, code) { return false }
+    }
+    true
+}
+
+/// Another account may be acted on only when it ranks below the actor.
+pub fn may_manage_user(actor: Actor, user_id: str, rank: i64) -> bool {
+    user_id != actor.user_id && rank < actor.rank
+}

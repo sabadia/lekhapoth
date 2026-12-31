@@ -1,0 +1,166 @@
+namespace lekhapoth.web
+
+// The tenant admin. Every page and every posted form goes through `admit`;
+// a screen added later must too.
+
+priv const ADMIN_PER_PAGE: u64 = 30
+
+/// Who is asking, or why not.
+pub enum Admission {
+    SignedOut,
+    /// Signed in without the permission: answered as if the page did not exist.
+    Refused,
+    Admitted { actor: lekhapoth.domain.Actor },
+}
+
+/// The one permission check of the admin. An empty `permission` asks for any
+/// staff permission.
+pub fn admit(mut db: bsqlite.Database, cookie: str, permission: str, now_ms: i64) -> Admission needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let .Some(user) = lekhapoth.store.session_user(mut db, token_hash(session_token(cookie)), now_ms)? else { return .SignedOut }
+    let actor = lekhapoth.store.actor_of(mut db, user.id)?
+    let allowed = if permission.is_empty() { lekhapoth.domain.is_staff(actor) } else { lekhapoth.domain.can(actor, permission) }
+    if allowed { .Admitted { actor } } else { .Refused }
+}
+
+/// The permission a section of the admin needs.
+priv fn section_permission(section: str) -> str {
+    if section == "users" { "user.manage" } else if section == "roles" { "user.role.grant" } else { "" }
+}
+
+/// A page of the admin. `section` is one the router knows.
+priv fn admin_page(mut db: bsqlite.Database, lang: lekhapoth.i18n.Lang, site: str, section: str, query: str, cookie: str, now_ms: i64) -> http.Response needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let admission = admit(mut db, cookie, section_permission(section), now_ms)?
+    let actor = match admission {
+        .SignedOut => return redirect("/${lekhapoth.i18n.Lang.code(lang)}/signin")
+        .Refused => return not_found(lang, site)
+        .Admitted { actor } => actor.clone()
+    }
+    let title = lekhapoth.i18n.tr(lang, .Admin)
+    let content = if section == "users" {
+        let q = query_param(query, "q")
+        let number = page_number(query)
+        let users = lekhapoth.store.find_users(mut db, q, ADMIN_PER_PAGE + 1, (number - 1) * ADMIN_PER_PAGE)?
+        let more = users.len() > ADMIN_PER_PAGE
+        let listed = if more { users.slice(0, ADMIN_PER_PAGE) } else { users.clone() }
+        let held: Vec<Vec<lekhapoth.store.Role>> = []
+        for user in listed {
+            held.push(lekhapoth.store.roles_of(mut db, user.id)?)
+        }
+        admin_users_content(lang, actor, listed, held, lekhapoth.store.all_roles(mut db)?, q, number, more)
+    } else if section == "roles" {
+        admin_roles_content(lang, actor, lekhapoth.store.all_roles(mut db)?)
+    } else {
+        admin_home_content(lang, actor)
+    }
+    let path = if section.is_empty() { "/admin" } else { "/admin/$section" }
+    shown(200, lang, site, path, title, content)
+}
+
+/// Whether a posted path is one of the admin's.
+pub fn is_admin_path(path: str) -> bool {
+    match parse_path(path) {
+        .Show { page, .. } => page is .Admin { .. }
+        _ => false
+    }
+}
+
+/// The permissions ticked on a role form.
+priv fn ticked(body: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for code in lekhapoth.domain.permissions() {
+        if !form_field(body, "p_$code").is_empty() { out.push(code.clone()) }
+    }
+    out
+}
+
+/// Changes to users and roles. `false` when the rules refuse it.
+priv fn change_users(mut db: bsqlite.Database, actor: lekhapoth.domain.Actor, body: str, now_ms: i64) -> bool needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let action = form_field(body, "action")
+    let user_id = form_field(body, "user")
+    let target = lekhapoth.store.actor_of(mut db, user_id)?
+    if !lekhapoth.domain.may_manage_user(actor, user_id, target.rank) { return false }
+    if action == "suspend" || action == "activate" {
+        lekhapoth.store.set_user_active(mut db, user_id, action == "activate", now_ms)?
+        return true
+    }
+    let .Some(role) = lekhapoth.store.role_by_id(mut db, form_field(body, "role"))? else { return false }
+    if !lekhapoth.domain.may_manage_role(actor, role.rank, role.permissions) { return false }
+    if action == "grant" {
+        lekhapoth.store.grant_role(mut db, user_id, role.id, actor.user_id, now_ms)?
+    } else if action == "revoke" {
+        lekhapoth.store.revoke_role(mut db, user_id, role.id)?
+    } else {
+        return false
+    }
+    true
+}
+
+priv fn change_roles(mut db: bsqlite.Database, actor: lekhapoth.domain.Actor, body: str, new_id: str) -> bool needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let id = form_field(body, "id")
+    let existing: Option<lekhapoth.store.Role> = if id.is_empty() { .None } else { lekhapoth.store.role_by_id(mut db, id)? }
+    // The role as it is now must be within reach, not only as it would become.
+    if existing is .Some(now) {
+        if !lekhapoth.domain.may_manage_role(actor, now.rank, now.permissions) { return false }
+    } else if !id.is_empty() {
+        return false
+    }
+    if form_field(body, "action") == "delete" {
+        lekhapoth.store.delete_role(mut db, id)?
+        return true
+    }
+    let name = form_field(body, "name").trim().clone()
+    // A system role keeps its name: imports and the owner command find it by it.
+    if existing is .Some(now) {
+        if now.system && now.name != name { return false }
+    }
+    let parsed: Option<u64> = try std.num.parse_u64(form_field(body, "rank"))
+    let .Some(rank) = parsed else { return false }
+    if name.is_empty() || name.len() > 40 || name == lekhapoth.domain.OWNER_ROLE || rank >= 100 { return false }
+    let held = ticked(body)
+    if !lekhapoth.domain.may_manage_role(actor, rank.to_i64(), held) { return false }
+    lekhapoth.store.save_role(mut db, if id.is_empty() { new_id.clone() } else { id }, name, rank.to_i64(), held)?
+}
+
+priv fn administer(mut app: App, sent: Submission) -> Answer needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } fails { bsqlite.Error, std.Malformed, std.json.Bad, std.os.Errno } {
+    let resolved = lekhapoth.tenant.Registry.resolve(mut app.registry, sent.host)?
+    let .Active { tenant, site } = resolved else { return answer(plain(404, "not found"), "", .Unmatched) }
+    let target = parse_path(sent.path)
+    let .Show { lang, page } = target else { return answer(plain(404, "not found"), tenant.id, .Unmatched) }
+    let .Admin { section } = page else { return answer(plain(404, "not found"), tenant.id, .Unmatched) }
+    if !same_origin(sent.origin, sent.host) { return answer(plain(403, "forbidden"), tenant.id, .Admin) }
+    if section != "users" && section != "roles" { return answer(plain(405, "method not allowed"), tenant.id, .Unmatched) }
+    let now_ms = std.sys.Clock.wall().ns / 1_000_000
+    let admission = admit(mut app.registry.sites[site], sent.cookie, section_permission(section), now_ms)?
+    let .Admitted { actor } = admission else { return answer(plain(404, "not found"), tenant.id, .Admin) }
+    let done = if section == "users" {
+        change_users(mut app.registry.sites[site], actor, sent.body, now_ms)?
+    } else {
+        let new_id = random_id()?
+        change_roles(mut app.registry.sites[site], actor, sent.body, new_id)?
+    }
+    let code = lekhapoth.i18n.Lang.code(lang)
+    if !done {
+        let name = lekhapoth.tenant.Registry.site_name(mut app.registry, tenant, site)?
+        let title = lekhapoth.i18n.tr(lang, .Admin)
+        let message = message_content(lang, title, lekhapoth.i18n.tr(lang, .NotAllowed))
+        return answer(shown(403, lang, name, "/admin/$section", title, message), tenant.id, .Admin)
+    }
+    answer(signed_back("/$code/admin/$section"), tenant.id, .Admin)
+}
+
+priv fn signed_back(location: str) -> http.Response {
+    secured(http.Response.with_header(http.Response.text(303, ""), "location", location), "text/plain; charset=utf-8")
+}
+
+/// The answer to a form posted to the admin.
+pub fn admin_submit(app: std.sync.Shared<std.sync.Mutex<App>>, sent: Submission) -> Answer needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } {
+    let done: Option<Answer> = std.sync.Shared.with_mutex(app, { mut a =>
+        let got: Option<Answer> = try administer(mut a, sent)
+        got
+    })
+    let .Some(answered) = done else {
+        std.sys.Stdio.eprintln("admin change failed: internal error")
+        return answer(plain(500, "internal error"), "", .Unmatched)
+    }
+    answered.clone()
+}

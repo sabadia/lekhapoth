@@ -26,6 +26,8 @@ pub enum Route {
     Seo,
     Search,
     Auth,
+    Admin,
+    Library,
     Unmatched,
 }
 
@@ -45,6 +47,8 @@ fn Route.code(route: Route) -> str {
         .Seo => "seo"
         .Search => "search"
         .Auth => "auth"
+        .Admin => "admin"
+        .Library => "library"
         .Unmatched => "unmatched"
     }
 }

@@ -249,6 +249,7 @@ pub fn account_content(lang: lekhapoth.i18n.Lang, name: str, email: str) -> str 
     b.element("h1", [], t(lang, .Account))
     b.element("p", [], name)
     b.element("p", [("class", "meta")], email)
+    anchor(mut b, "${base(lang)}/library", "button", t(lang, .Library))
     b.open("form", [("method", "post"), ("action", "${base(lang)}/signout")])
     b.element("button", [("class", "button"), ("type", "submit")], t(lang, .SignOut))
     b.close("form")
