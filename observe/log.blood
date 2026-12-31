@@ -23,6 +23,7 @@ pub enum Route {
     Asset,
     Redirect,
     Api,
+    Seo,
     Search,
     Unmatched,
 }
@@ -40,6 +41,7 @@ fn Route.code(route: Route) -> str {
         .Asset => "asset"
         .Redirect => "redirect"
         .Api => "api"
+        .Seo => "seo"
         .Search => "search"
         .Unmatched => "unmatched"
     }

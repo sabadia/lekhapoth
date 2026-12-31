@@ -1,0 +1,29 @@
+namespace lekhapoth.store
+
+// What the sitemap and feed list: public content only.
+
+@derive(Eq, Show)
+pub struct Address {
+    /// `read`, `series` or `tag`.
+    pub kind: str,
+    pub slug: str,
+    pub modified_at: i64,
+}
+
+priv const SHOWN: str = "$READABLE AND i.visibility = 'public' AND c.visibility = 'public'"
+
+pub fn sitemap_addresses(mut db: bsqlite.Database, now_ms: i64) -> Vec<Address> needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let params: Vec<bsqlite.OwnedVal> = [.Int(now_ms)]
+    let out: Vec<Address> = []
+    for sql in [
+        "SELECT 'series', c.slug, max(i.updated_at) FROM content_items i JOIN collections c ON c.id = i.collection_id WHERE $SHOWN GROUP BY c.id ORDER BY c.slug",
+        "SELECT 'read', i.slug, i.updated_at FROM content_items i JOIN collections c ON c.id = i.collection_id WHERE $SHOWN ORDER BY i.published_at DESC, i.id LIMIT 40000",
+        "SELECT 'tag', t.tag, max(i.updated_at) FROM item_tags t JOIN content_items i ON i.id = t.item_id JOIN collections c ON c.id = i.collection_id WHERE $SHOWN GROUP BY t.tag ORDER BY t.tag LIMIT 5000",
+    ] {
+        let rows = bsqlite.Database.query_params(mut db, sql, params.view_of())?
+        for row in 0..rows.len() {
+            out.push(Address { kind: column(rows, row, 0)?, slug: column(rows, row, 1)?, modified_at: number(rows, row, 2) })
+        }
+    }
+    out
+}

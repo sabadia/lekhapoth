@@ -1,0 +1,39 @@
+namespace lekhapoth.web
+
+test "feed dates are RFC 822" {
+    assert rfc822(0) == "Thu, 01 Jan 1970 00:00:00 GMT"
+    assert rfc822(1772650800000) == "Wed, 04 Mar 2026 19:00:00 GMT"
+}
+
+test "structured data cannot close its script element" {
+    assert !script_string("</script><script>alert(1)").contains("<")
+}
+
+test "crawlers get public content only" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("seo")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let control = lekhapoth.tenant.open_control(dir.path())?
+        defer bsqlite.Database.close(move control)
+        lekhapoth.store.create_tenant(mut control, org("first", "A & B"), "first.example", 1)?
+        std.sys.Fs.make_dir_all(lekhapoth.tenant.site_dir(dir.path(), "first"))?
+        let db = lekhapoth.tenant.open_site(dir.path(), "first")?
+        defer bsqlite.Database.close(move db)
+        seed(mut db)?
+        let app = serving(dir.path())?
+        defer App.close(move app)
+
+        let map = body_of(respond(mut app, "First.Example:8080", "/sitemap.xml").response)?
+        assert map.contains("<loc>https://first.example/bn/read/one</loc>") && map.contains("/en/tag/") && !map.contains("hidden")
+        let rss = body_of(respond(mut app, "first.example", "/rss.xml").response)?
+        assert rss.contains("<title>A &amp; B</title>") && rss.contains("/bn/read/two") && !rss.contains("Draft title")
+        assert body_of(respond(mut app, "first.example", "/robots.txt").response)?.contains("Sitemap: https://first.example/sitemap.xml")
+
+        let read = body_of(respond(mut app, "first.example", "/en/read/one").response)?
+        assert read.contains("rel=\"canonical\" href=\"https://first.example/en/read/one\"") && read.contains("hreflang=\"bn\"")
+        assert read.contains("application/ld+json") && read.contains("\"@type\":\"Article\"")
+        let results = body_of(respond(mut app, "first.example", "/en/search", "q=x").response)?
+        assert results.contains("noindex") && !results.contains("canonical")
+        assert body_of(respond(mut app, "first.example", "/en/read/none").response)?.contains("noindex")
+    }
+}
