@@ -1,0 +1,26 @@
+schema_version: 1
+id: 01a2cd02-489c-77f1-9393-e450f845053d
+status: draft
+created_at: '2026-12-31T16:50:08Z'
+updated_at: '2026-12-31T16:50:08Z'
+affirmed_at: null
+affirmed_by: null
+author:
+  kind: agent
+  name: null
+  tool: claude-code
+goal: Let staff manage series and tags and repair unfit addresses in the tenant admin, keeping old links working
+constraints: []
+rejected: []
+assumptions: []
+falsifier: ''
+evidence: []
+links:
+- path: web/taxonomy.blood
+  start_line: null
+  end_line: null
+adr: null
+risks: []
+source:
+  kind: flags
+  ref: null

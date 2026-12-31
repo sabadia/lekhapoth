@@ -23,6 +23,21 @@ pub fn admin_home_content(lang: lekhapoth.i18n.Lang, actor: lekhapoth.domain.Act
         anchor(mut b, "${base(lang)}/admin/content", "", t(lang, .Content))
         b.close("li")
     }
+    if lekhapoth.domain.can(actor, "collection.create") || lekhapoth.domain.can(actor, "collection.update") || lekhapoth.domain.can(actor, "collection.delete") {
+        b.open("li", [])
+        anchor(mut b, "${base(lang)}/admin/collections", "", t(lang, .Series))
+        b.close("li")
+    }
+    if lekhapoth.domain.can(actor, "collection.update") {
+        b.open("li", [])
+        anchor(mut b, "${base(lang)}/admin/tags", "", t(lang, .Tags))
+        b.close("li")
+    }
+    if lekhapoth.domain.can(actor, "content.update.any") || lekhapoth.domain.can(actor, "collection.update") {
+        b.open("li", [])
+        anchor(mut b, "${base(lang)}/admin/slugs", "", t(lang, .Addresses))
+        b.close("li")
+    }
     if lekhapoth.domain.can(actor, "user.manage") {
         b.open("li", [])
         anchor(mut b, "${base(lang)}/admin/users", "", t(lang, .Users))

@@ -1,0 +1,214 @@
+namespace lekhapoth.web
+
+// Series, tags and address repair. Series and tags need the `collection.*`
+// permissions of the old site; an address is public, so only one that is
+// unfit for a link may change, and the old one keeps working.
+
+priv const SERIES_NAME_MAX: u64 = 100
+/// What fits the 4 KB of an ordinary form when written in Bangla.
+priv const DESCRIPTION_MAX: u64 = 350
+priv const PROBLEMS_SHOWN: u64 = 30
+/// Repaired by one press of "repair all".
+priv const REPAIR_BATCH: u64 = 200
+
+pub fn is_taxonomy(section: str) -> bool {
+    section == "collections" || section == "collection" || section == "tags" || section == "slugs"
+}
+
+priv fn works_on_series(actor: lekhapoth.domain.Actor) -> bool {
+    lekhapoth.domain.can(actor, "collection.create") || lekhapoth.domain.can(actor, "collection.update") || lekhapoth.domain.can(actor, "collection.delete")
+}
+
+priv fn may_repair(actor: lekhapoth.domain.Actor, kind: str) -> bool {
+    lekhapoth.domain.can(actor, if kind == "item" { "content.update.any" } else { "collection.update" })
+}
+
+/// The problem of one address, as the slugs page lists it.
+pub struct Problem {
+    pub kind: str,
+    pub id: str,
+    pub slug: str,
+    pub title: str,
+}
+
+priv fn problems(mut db: bsqlite.Database, actor: lekhapoth.domain.Actor) -> Vec<Problem> needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let out: Vec<Problem> = []
+    for kind in ["collection", "item"] {
+        if !may_repair(actor, kind) { continue }
+        for a in lekhapoth.store.addresses(mut db, kind)? {
+            if lekhapoth.domain.slug_problems(a.slug).is_empty() { continue }
+            out.push(Problem { kind: kind.clone(), id: a.id.clone(), slug: a.slug.clone(), title: a.title.clone() })
+        }
+    }
+    out
+}
+
+priv fn free_slug(mut db: bsqlite.Database, kind: str, title: str) -> Option<str> needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let base_slug = lekhapoth.domain.make_slug(title, if kind == "item" { "chapter" } else { "series" })
+    let taken = if kind == "item" { lekhapoth.store.item_slugs_like(mut db, base_slug)? } else { lekhapoth.store.series_slugs_like(mut db, base_slug)? }
+    let free: Option<str> = try lekhapoth.domain.unique_slug(base_slug, { s => taken.contains(s) })
+    free
+}
+
+/// A page of series, tags or addresses.
+pub fn taxonomy_page(mut db: bsqlite.Database, lang: lekhapoth.i18n.Lang, rating: lekhapoth.domain.Rating, actor: lekhapoth.domain.Actor, section: str, query: str) -> Screen needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let adult = rating == .Adult
+    if section == "collections" {
+        if !works_on_series(actor) { return .Missing }
+        let rows = lekhapoth.store.series_rows(mut db)?
+        return .Show { status: 200, content: series_admin_content(lang, rows, lekhapoth.domain.can(actor, "collection.create"), lekhapoth.domain.can(actor, "collection.update"), adult, "") }
+    }
+    if section == "collection" {
+        if !lekhapoth.domain.can(actor, "collection.update") && !lekhapoth.domain.can(actor, "collection.delete") { return .Missing }
+        let .Some(row) = lekhapoth.store.series_row(mut db, query_param(query, "id"))? else { return .Missing }
+        return .Show { status: 200, content: series_edit_content(lang, row, lekhapoth.domain.can(actor, "collection.update"), lekhapoth.domain.can(actor, "collection.delete"), adult, "") }
+    }
+    if section == "tags" {
+        if !lekhapoth.domain.can(actor, "collection.update") { return .Missing }
+        let tag = form_field(query, "tag")
+        let description = if tag.is_empty() { "" } else { lekhapoth.store.tag_description(mut db, tag)? }
+        return .Show { status: 200, content: tags_admin_content(lang, lekhapoth.store.tag_rows(mut db)?, tag, description) }
+    }
+    if !may_repair(actor, "item") && !may_repair(actor, "collection") { return .Missing }
+    let found = problems(mut db, actor)?
+    let total = found.len()
+    let listed = if total > PROBLEMS_SHOWN { found.slice(0, PROBLEMS_SHOWN) } else { found.clone() }
+    let suggested: Vec<str> = []
+    for p in listed { suggested.push(free_slug(mut db, p.kind, p.title)? ?? "") }
+    .Show { status: 200, content: slugs_content(lang, listed, suggested, total) }
+}
+
+priv fn sent_series(body: str, id: str, slug: str) -> lekhapoth.store.Collection {
+    let lines = body.replace("%0D%0A", "%0A")
+    let visibility = form_field(lines, "visibility")
+    lekhapoth.store.Collection {
+        id: id.clone(),
+        name: form_field(lines, "name").trim().clone(),
+        slug: slug.clone(),
+        description: form_field(lines, "description").trim().clone(),
+        visibility: if visibility == "unlisted" || visibility == "private" { visibility.clone() } else { "public" },
+        adult: !form_field(lines, "adult").is_empty(),
+        language: if form_field(lines, "language") == "en" { "en" } else { "bn" },
+    }
+}
+
+priv fn change_series(mut db: bsqlite.Database, lang: lekhapoth.i18n.Lang, rating: lekhapoth.domain.Rating, actor: lekhapoth.domain.Actor, body: str, new_id: str, now_ms: i64) -> Screen needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let action = form_field(body, "action")
+    let id = form_field(body, "id")
+    let creating = id.is_empty()
+    let existing: Option<lekhapoth.store.SeriesRow> = if creating { .None } else { lekhapoth.store.series_row(mut db, id)? }
+    if !creating && existing.is_none() { return .Missing }
+    if action == "delete" {
+        if !lekhapoth.domain.can(actor, "collection.delete") || creating { return .Forbidden }
+        if !lekhapoth.store.remove_series(mut db, id, now_ms)? { return .Forbidden }
+        return .Done { to: "/admin/collections" }
+    }
+    if action != "save" || !lekhapoth.domain.can(actor, if creating { "collection.create" } else { "collection.update" }) { return .Forbidden }
+
+    let slug = ""
+    match existing {
+        .Some(row) => { slug = row.series.slug.clone() }
+        .None => {}
+    }
+    let series = sent_series(body, if creating { new_id.clone() } else { id }, slug)
+    let adult_allowed = rating == .Adult
+    let problem = if series.name.is_empty() || series.name.len() > SERIES_NAME_MAX * 4 || series.description.len() > DESCRIPTION_MAX * 4 {
+        lekhapoth.i18n.tr(lang, .NeedName)
+    } else if series.adult && !adult_allowed {
+        lekhapoth.i18n.tr(lang, .AdultNotAllowed)
+    } else {
+        ""
+    }
+    if !problem.is_empty() {
+        return match existing {
+            .Some(row) => .Show { status: 400, content: series_edit_content(lang, lekhapoth.store.SeriesRow { series: series.clone(), ..row.clone() }, true, lekhapoth.domain.can(actor, "collection.delete"), adult_allowed, problem) }
+            .None => .Show { status: 400, content: series_admin_content(lang, lekhapoth.store.series_rows(mut db)?, true, lekhapoth.domain.can(actor, "collection.update"), adult_allowed, problem) }
+        }
+    }
+    let saved = series.clone()
+    if creating {
+        saved.slug = free_slug(mut db, "collection", series.name)? ?? new_id.clone()
+    }
+    let done: Option<()> = try lekhapoth.store.save_collection(mut db, rating, saved, now_ms)
+    if done.is_none() { return .Forbidden }
+    lekhapoth.store.set_series_completed(mut db, saved.id, !form_field(body, "completed").is_empty())?
+    .Done { to: "/admin/collections" }
+}
+
+/// The values of every posted field whose name starts with `prefix`.
+priv fn fields_like(body: str, prefix: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for pair in body.replace("+", " ").split("&") {
+        if !pair.starts_with(prefix) { continue }
+        let halves = pair.split("=")
+        if halves.len() != 2 { continue }
+        let value = form_field(pair, halves[0])
+        if !value.is_empty() && !out.contains(value) { out.push(value.clone()) }
+    }
+    out
+}
+
+priv fn change_tags(mut db: bsqlite.Database, actor: lekhapoth.domain.Actor, body: str, now_ms: i64) -> Screen needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    if !lekhapoth.domain.can(actor, "collection.update") { return .Missing }
+    let action = form_field(body, "action")
+    if action == "describe" {
+        let tag = form_field(body, "tag")
+        if tag.is_empty() { return .Forbidden }
+        lekhapoth.store.describe_tag(mut db, tag, form_field(body, "description").trim().clone(), now_ms)?
+        return .Done { to: "/admin/tags" }
+    }
+    // The target is written like any tag; the sources name tags as stored.
+    let target = lekhapoth.domain.normalize_tag(form_field(body, "target"))
+    let sources = fields_like(body, "source_")
+    if action != "merge" || target.is_empty() || sources.is_empty() || sources.contains(target) { return .Forbidden }
+    for source in sources { lekhapoth.store.merge_tag(mut db, source, target, now_ms)? }
+    .Done { to: "/admin/tags" }
+}
+
+/// Replaces one unfit address; `false` when it may not be.
+priv fn repair(mut db: bsqlite.Database, actor: lekhapoth.domain.Actor, found: Problem, asked: str, now_ms: i64) -> bool needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    if !may_repair(actor, found.kind) { return false }
+    let slug = ""
+    if asked.is_empty() {
+        let .Some(free) = free_slug(mut db, found.kind, found.title)? else { return false }
+        slug = free
+    } else {
+        // What was asked for, exactly, or nothing.
+        if !lekhapoth.domain.is_strict_slug(asked) { return false }
+        let taken = if found.kind == "item" { lekhapoth.store.item_slugs_like(mut db, asked)? } else { lekhapoth.store.series_slugs_like(mut db, asked)? }
+        if taken.contains(asked.clone()) { return false }
+        slug = asked.clone()
+    }
+    lekhapoth.store.replace_slug(mut db, found.kind, found.id, found.slug, slug, now_ms)?
+    true
+}
+
+priv fn change_slugs(mut db: bsqlite.Database, actor: lekhapoth.domain.Actor, body: str, now_ms: i64) -> Screen needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    if !may_repair(actor, "item") && !may_repair(actor, "collection") { return .Missing }
+    let action = form_field(body, "action")
+    let found = problems(mut db, actor)?
+    if action == "all" {
+        for i in 0..std.num.min(found.len(), REPAIR_BATCH) { let _ = repair(mut db, actor, Problem { kind: found[i].kind.clone(), id: found[i].id.clone(), slug: found[i].slug.clone(), title: found[i].title.clone() }, "", now_ms)? }
+        return .Done { to: "/admin/slugs" }
+    }
+    if action != "one" { return .Forbidden }
+    let kind = form_field(body, "kind")
+    let id = form_field(body, "id")
+    // Only an address with a problem is found here: the others are immutable.
+    for p in found {
+        if p.kind != kind || p.id != id { continue }
+        let one = Problem { kind: p.kind.clone(), id: p.id.clone(), slug: p.slug.clone(), title: p.title.clone() }
+        if repair(mut db, actor, one, form_field(body, "slug").trim().clone(), now_ms)? { return .Done { to: "/admin/slugs" } }
+    }
+    .Forbidden
+}
+
+/// A form posted to one of these pages.
+pub fn change_taxonomy(mut db: bsqlite.Database, lang: lekhapoth.i18n.Lang, rating: lekhapoth.domain.Rating, actor: lekhapoth.domain.Actor, section: str, body: str, new_id: str, now_ms: i64) -> Screen needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    if section == "collections" || section == "collection" {
+        if !works_on_series(actor) { return .Missing }
+        return change_series(mut db, lang, rating, actor, body, new_id, now_ms)?
+    }
+    if section == "tags" { return change_tags(mut db, actor, body, now_ms)? }
+    change_slugs(mut db, actor, body, now_ms)?
+}
