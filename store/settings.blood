@@ -1,0 +1,15 @@
+namespace lekhapoth.store
+
+/// A tenant setting as JSON text, or `None` when it was never set.
+pub fn setting(mut db: bsqlite.Database, key: str) -> Option<str> needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let params: Vec<bsqlite.OwnedVal> = [text(key)]
+    let rows = bsqlite.Database.query_params(mut db, "SELECT value FROM settings WHERE key = ?", params.view_of())?
+    if rows.is_empty() { return .None }
+    .Some(column(rows, 0, 0)?)
+}
+
+/// Stores a setting. The database refuses a value that is not JSON.
+pub fn set_setting(mut db: bsqlite.Database, key: str, json: str, now_ms: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let params: Vec<bsqlite.OwnedVal> = [text(key), text(json), .Int(now_ms)]
+    let _ = bsqlite.Database.exec_params(mut db, "INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at", params.view_of())?
+}

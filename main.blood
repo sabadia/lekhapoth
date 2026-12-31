@@ -11,6 +11,53 @@ pub fn reply(command: str) -> Option<str> {
     }
 }
 
+const USAGE: str = "usage: lekhapoth version\n       lekhapoth serve DATA_DIR [PORT]\n       lekhapoth tenant add DATA_DIR ID adult|general HOSTNAME NAME [bn|en]\n"
+
+const DEFAULT_PORT: u16 = 8080
+
+/// The port argument, or `None` if it is not a usable port number.
+pub fn parse_port(text: str) -> Option<u16> {
+    let n = std.num.parse_u64(text) catch {
+        std.Malformed { .. } => 0
+        std.Overflow { .. } => 0
+    }
+    if n == 0 || n > 65535 { return .None }
+    .Some(n.to_u16())
+}
+
+fn run_serve(data_dir: str, port: u16) -> u8 needs { std.sys.Host } {
+    try {
+        let registry = lekhapoth.tenant.Registry.open(data_dir)?
+        std.sys.Stdio.eprintln("listening on 127.0.0.1:$port")
+        lekhapoth.web.serve(move registry, port)?
+        0
+    } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("serve: input/output error (is the port in use?)")
+            1
+        }
+        _ => {
+            std.sys.Stdio.eprintln("serve: could not start")
+            1
+        }
+    }
+}
+
+fn run_tenant_add(data_dir: str, tenant: lekhapoth.store.Tenant, hostname: str) -> u8 needs { std.sys.Host } {
+    try {
+        let db = lekhapoth.tenant.open_control(data_dir)?
+        defer bsqlite.Database.close(move db)
+        lekhapoth.store.create_tenant(mut db, tenant, hostname, std.sys.Clock.wall().ns / 1_000_000)?
+        std.sys.Stdio.write_out("added ${tenant.id}\n")?
+        0
+    } catch {
+        _ => {
+            std.sys.Stdio.eprintln("tenant add: refused (bad or taken id or hostname, or the database could not be written)")
+            1
+        }
+    }
+}
+
 pub fn main() -> u8 fails { std.sys.IoError } {
     provide { std.sys.Host } {
         let args = std.os.args()
@@ -19,7 +66,18 @@ pub fn main() -> u8 fails { std.sys.IoError } {
             std.sys.Stdio.write_out(text)?
             return 0
         }
-        std.sys.Stdio.eprintln("usage: lekhapoth version")
+        if command == "serve" && (args.len() == 2 || args.len() == 3) {
+            let port = if args.len() == 3 { parse_port(args[2]) } else { Option<u16>.Some(DEFAULT_PORT) }
+            if port is .Some(p) { return run_serve(args[1], p) }
+        }
+        if command == "tenant" && (args.len() == 7 || args.len() == 8) && args[1] == "add" {
+            let language = if args.len() == 8 { args[7].clone() } else { "bn" }
+            if lekhapoth.domain.parse_rating(args[4]) is .Some(rating) {
+                let tenant = lekhapoth.store.Tenant { id: args[3].clone(), name: args[6].clone(), rating, suspended: false, default_language: language }
+                return run_tenant_add(args[2], tenant, args[5])
+            }
+        }
+        std.sys.Stdio.write_out(USAGE)?
         2
     }
 }
@@ -30,4 +88,11 @@ test "version names the release" {
 
 test "an unknown command has no reply" {
     assert reply("nope") == .None
+}
+
+test "only usable port numbers are accepted" {
+    assert parse_port("8080") == .Some(8080)
+    for bad in ["", "0", "65536", "-1", "80x"] {
+        assert parse_port(bad) == .None
+    }
 }

@@ -1,0 +1,63 @@
+namespace lekhapoth.web
+
+/// Sets the content type and the headers every response carries.
+priv fn secured(move response: http.Response, content_type: str) -> http.Response {
+    response.content_type = content_type.clone()
+    let safe = http.Response.with_header(move response, "x-content-type-options", "nosniff")
+    let framed = http.Response.with_header(move safe, "content-security-policy", "default-src 'self'; frame-ancestors 'none'")
+    http.Response.with_header(move framed, "referrer-policy", "same-origin")
+}
+
+priv fn plain(status: u16, body: str) -> http.Response {
+    secured(http.Response.text(status, body.clone()), "text/plain; charset=utf-8")
+}
+
+/// The answer for one request, decided by the `Host` header first: an unknown
+/// host learns nothing about which paths exist.
+pub fn respond(mut registry: lekhapoth.tenant.Registry, host: str, path: str) -> http.Response needs { std.sys.Fs, std.sys.Random, std.sys.Stdio } {
+    try {
+        match lekhapoth.tenant.Registry.resolve(mut registry, host)? {
+            .Unknown => plain(404, "not found")
+            .Suspended => plain(503, "suspended")
+            .Unavailable => plain(503, "unavailable")
+            .Active { tenant, site } => {
+                if path == "/healthz" { return plain(200, "ok ${tenant.id}") }
+                if path != "/" { return plain(404, "not found") }
+                let name = lekhapoth.tenant.Registry.site_name(mut registry, tenant, site)?
+                secured(http.Response.bytes(200, std.bytes.of_str(holding_page(name, tenant.default_language))), "text/html; charset=utf-8")
+            }
+        }
+    } catch {
+        _ => {
+            std.sys.Stdio.eprintln("request failed: internal error")
+            plain(500, "internal error")
+        }
+    }
+}
+
+layer Site(registry: std.sync.Shared<std.sync.Mutex<lekhapoth.tenant.Registry>>): http.Exchange needs { std.sys.Fs, std.sys.Random, std.sys.Stdio } {
+    fn routes(mut rb: http.RouterBuilder) fails { http.RouteConflict } {
+        rb.add_with_plan(.Get, "/", 1, http.BodyPlan.Discard)?
+        rb.add_with_plan(.Get, "/healthz", 2, http.BodyPlan.Discard)?
+    }
+
+    fn handle(meta: http.RequestMeta, mut req: http.Request, body: http.CompletedBody) -> http.Outcome {
+        let host = (req.header("host") ?? "").clone()
+        let path = if meta.route_id == 1 { "/" } else if meta.route_id == 2 { "/healthz" } else { "" }
+        let answer = std.sync.Shared.with_mutex(registry, { mut r => respond(mut r, host, path) })
+        // An unmatched request on a known host keeps the router's own answer.
+        if answer.status == 404 && path.is_empty() {
+            if http.unmatched_response(req) is .Some(unmatched) { return .Reply(unmatched) }
+        }
+        .Reply(answer)
+    }
+}
+
+/// Serves every tenant on a loopback port until the process is stopped.
+pub fn serve(move registry: lekhapoth.tenant.Registry, port: u16) needs { std.sys.Host } fails { std.sys.IoError, http.RouteConflict } {
+    let shared = std.sync.Shared.new_mutex<lekhapoth.tenant.Registry>(move registry)
+    defer std.sync.Shared.release_mutex_with(move shared, { move r => lekhapoth.tenant.Registry.close(move r) })
+    provide { http.SseHub.None, http.WorkerLane.None, Site(shared), http.Ticker.None, http.PipeLane.None } {
+        http.serve_exchange(port)?
+    }
+}

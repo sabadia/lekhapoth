@@ -71,6 +71,7 @@ pub enum Refused {
     BadLanguage,
     Taken,
     NoSuchTenant,
+    Rejected,
 }
 
 /// A rating that cannot be read counts as adult, so the age gate stays on.
@@ -121,4 +122,27 @@ pub fn tenant_by_host(mut db: bsqlite.Database, header: str) -> Option<Tenant> n
         suspended: column(rows, 0, 3)? == "suspended",
         default_language: column(rows, 0, 4)?,
     })
+}
+
+/// Adds a tenant and its first hostname together, or neither.
+pub fn create_tenant(mut db: bsqlite.Database, tenant: Tenant, hostname: str, now_ms: i64) needs { std.sys.Fs } fails { bsqlite.Error, Refused } {
+    let _ = bsqlite.Database.exec(mut db, "BEGIN IMMEDIATE")?
+    let added: Option<()> = try add_tenant(mut db, tenant, now_ms)
+    if added.is_some() {
+        let hosted: Option<()> = try add_host(mut db, hostname, tenant.id)
+        if hosted.is_some() {
+            let _ = bsqlite.Database.exec(mut db, "COMMIT")?
+            return
+        }
+    }
+    let _ = bsqlite.Database.exec(mut db, "ROLLBACK")?
+    fail .Rejected
+}
+
+/// Every tenant id, in a stable order.
+pub fn tenant_ids(mut db: bsqlite.Database) -> Vec<str> needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let rows = bsqlite.Database.query(mut db, "SELECT id FROM tenants ORDER BY id")?
+    let out: Vec<str> = []
+    for row in 0..rows.len() { out.push(column(rows, row, 0)?) }
+    out
 }

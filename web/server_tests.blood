@@ -1,0 +1,59 @@
+namespace lekhapoth.web
+
+priv fn org(id: str, name: str) -> lekhapoth.store.Tenant {
+    lekhapoth.store.Tenant { id: id.clone(), name: name.clone(), rating: .General, suspended: false, default_language: "bn" }
+}
+
+priv fn body_of(response: http.Response) -> str fails { std.Malformed } {
+    match response.body {
+        .Text(text) => text.clone()
+        .Bytes(bytes) => std.text.from_utf8_slice(bytes.view_of())?
+        _ => ""
+    }
+}
+
+test "each host is answered with its own tenant and an unknown host with nothing" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("serve")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let control = lekhapoth.tenant.open_control(dir.path())?
+        defer bsqlite.Database.close(move control)
+        lekhapoth.store.create_tenant(mut control, org("first", "<প্রথম>"), "first.example", 1)?
+        lekhapoth.store.create_tenant(mut control, org("second", "Second"), "second.example", 1)?
+
+        let registry = lekhapoth.tenant.Registry.open(dir.path())?
+        defer lekhapoth.tenant.Registry.close(move registry)
+
+        let first = respond(mut registry, "first.example:8080", "/")
+        assert first.status == 200
+        assert body_of(first)?.contains("&lt;প্রথম&gt;") && !body_of(first)?.contains("Second")
+        assert body_of(respond(mut registry, "second.example", "/healthz"))? == "ok second"
+        assert respond(mut registry, "third.example", "/").status == 404
+        assert respond(mut registry, "third.example", "/healthz").status == 404
+        assert respond(mut registry, "first.example", "/nope").status == 404
+
+        // Added and suspended while running: no restart needed.
+        lekhapoth.store.create_tenant(mut control, org("third", "Third"), "third.example", 2)?
+        assert respond(mut registry, "third.example", "/").status == 200
+        bsqlite.Database.exec(mut control, "UPDATE tenants SET status = 'suspended' WHERE id = 'first'")?
+        assert respond(mut registry, "first.example", "/").status == 503
+    }
+}
+
+test "a broken tenant database takes only that tenant down" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("serve")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let control = lekhapoth.tenant.open_control(dir.path())?
+        defer bsqlite.Database.close(move control)
+        lekhapoth.store.create_tenant(mut control, org("broken", "B"), "broken.example", 1)?
+        lekhapoth.store.create_tenant(mut control, org("fine", "F"), "fine.example", 1)?
+        std.sys.Fs.make_dir_all(lekhapoth.tenant.site_dir(dir.path(), "broken"))?
+        std.sys.write_text("${lekhapoth.tenant.site_dir(dir.path(), "broken")}/site.db", "this is not a database, it is a long enough line of text to fill a header")?
+
+        let registry = lekhapoth.tenant.Registry.open(dir.path())?
+        defer lekhapoth.tenant.Registry.close(move registry)
+        assert respond(mut registry, "broken.example", "/").status == 503
+        assert respond(mut registry, "fine.example", "/").status == 200
+    }
+}
