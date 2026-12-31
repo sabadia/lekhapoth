@@ -186,9 +186,6 @@ priv fn shelf_items(mut b: html.Buffer, lang: lekhapoth.i18n.Lang, items: Vec<le
 pub fn library_content(lang: lekhapoth.i18n.Lang, lists: Vec<lekhapoth.store.ReadingList>, history: Vec<lekhapoth.store.Item>) -> str {
     let b = html.Buffer.new()
     b.element("h1", [], t(lang, .Library))
-    b.open("p", [])
-    b.element("a", [("class", "button"), ("href", "${base(lang)}/following")], t(lang, .Following))
-    b.close("p")
     b.open("ul", [("class", "cards")])
     for i in 0..lists.len() {
         b.open("li", [])
