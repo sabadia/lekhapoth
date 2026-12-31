@@ -1,0 +1,44 @@
+schema_version: 1
+id: 01a2ccfc-460e-7554-aa7f-9a59dc9adf7f
+status: draft
+created_at: '2026-12-31T16:43:34Z'
+updated_at: '2026-12-31T16:43:34Z'
+affirmed_at: null
+affirmed_by: null
+author:
+  kind: human
+  name: null
+  tool: null
+goal: Staff can act on reports, take items down and restore them, and see a record of every admin action
+constraints: []
+rejected: []
+assumptions: []
+falsifier: ''
+evidence: []
+links:
+- path: i18n/messages.blood
+  start_line: null
+  end_line: null
+- path: store/moderation.blood
+  start_line: null
+  end_line: null
+- path: web/admin.blood
+  start_line: null
+  end_line: null
+- path: web/admin_pages.blood
+  start_line: null
+  end_line: null
+- path: web/moderation_pages.blood
+  start_line: null
+  end_line: null
+- path: web/moderation_tests.blood
+  start_line: null
+  end_line: null
+- path: web/route.blood
+  start_line: null
+  end_line: null
+adr: null
+risks: []
+source:
+  kind: flags
+  ref: null

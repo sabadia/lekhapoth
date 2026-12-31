@@ -24,7 +24,7 @@ pub fn admit(mut db: bsqlite.Database, cookie: str, permission: str, now_ms: i64
 
 /// The permission a section of the admin needs.
 priv fn section_permission(section: str) -> str {
-    if section == "users" { "user.manage" } else if section == "roles" { "user.role.grant" } else { "" }
+    if section == "users" { "user.manage" } else if section == "roles" { "user.role.grant" } else if section == "moderation" { "moderation.read" } else if section == "audit" { "audit.read" } else { "" }
 }
 
 /// A page of the admin. `section` is one the router knows.
@@ -49,6 +49,26 @@ priv fn admin_page(mut db: bsqlite.Database, lang: lekhapoth.i18n.Lang, site: st
         admin_users_content(lang, actor, listed, held, lekhapoth.store.all_roles(mut db)?, q, number, more)
     } else if section == "roles" {
         admin_roles_content(lang, actor, lekhapoth.store.all_roles(mut db)?)
+    } else if section == "moderation" {
+        let number = page_number(query)
+        let offset = (number - 1) * ADMIN_PER_PAGE
+        if query_param(query, "view") == "taken" {
+            let items = lekhapoth.store.taken_down(mut db, ADMIN_PER_PAGE + 1, offset)?
+            let more = items.len() > ADMIN_PER_PAGE
+            let listed = if more { items.slice(0, ADMIN_PER_PAGE) } else { items.clone() }
+            taken_down_content(lang, actor, listed, number, more)
+        } else {
+            let reports = lekhapoth.store.open_reports(mut db, ADMIN_PER_PAGE + 1, offset)?
+            let more = reports.len() > ADMIN_PER_PAGE
+            let listed = if more { reports.slice(0, ADMIN_PER_PAGE) } else { reports.clone() }
+            moderation_content(lang, actor, listed, number, more)
+        }
+    } else if section == "audit" {
+        let number = page_number(query)
+        let entries = lekhapoth.store.audit_page(mut db, ADMIN_PER_PAGE + 1, (number - 1) * ADMIN_PER_PAGE)?
+        let more = entries.len() > ADMIN_PER_PAGE
+        let listed = if more { entries.slice(0, ADMIN_PER_PAGE) } else { entries.clone() }
+        audit_content(lang, listed, number, more)
     } else {
         admin_home_content(lang, actor)
     }
@@ -121,6 +141,55 @@ priv fn change_roles(mut db: bsqlite.Database, actor: lekhapoth.domain.Actor, bo
     lekhapoth.store.save_role(mut db, if id.is_empty() { new_id.clone() } else { id }, name, rank.to_i64(), held)?
 }
 
+/// Takedown, restore and dismissal, each with its own permission. The change
+/// and its audit entry are written together.
+priv fn moderate(mut db: bsqlite.Database, actor: lekhapoth.domain.Actor, body: str, entry: str, now_ms: i64) -> bool needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let action = form_field(body, "action")
+    let needed = if action == "takedown" { "content.takedown" } else if action == "restore" { "content.restore" } else if action == "dismiss" { "moderation.action" } else { "" }
+    if needed.is_empty() || !lekhapoth.domain.can(actor, needed) { return false }
+    let report = form_field(body, "report")
+    if action == "dismiss" {
+        if !lekhapoth.store.dismiss_report(mut db, report, actor.user_id, now_ms)? { return false }
+        lekhapoth.store.audit(mut db, entry, actor.user_id, "report.dismiss", "report", report, "", now_ms)?
+        return true
+    }
+    let item = if action == "restore" { form_field(body, "item") }
+        else if !report.is_empty() { lekhapoth.store.reported_item(mut db, report)? }
+        else { lekhapoth.store.item_at(mut db, form_field(body, "slug").trim().clone())? }
+    let changed = if action == "restore" { lekhapoth.store.restore_item(mut db, item, now_ms)? }
+        else { lekhapoth.store.take_down(mut db, item, actor.user_id, now_ms)? }
+    if changed { lekhapoth.store.audit(mut db, entry, actor.user_id, "content.$action", "item", item, "", now_ms)? }
+    changed
+}
+
+/// The audit entry of a change to users or roles.
+priv fn record(mut db: bsqlite.Database, actor: lekhapoth.domain.Actor, section: str, body: str, entry: str, new_id: str, now_ms: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let action = form_field(body, "action")
+    if section == "users" {
+        let role = form_field(body, "role")
+        let values = if role.is_empty() { "" } else { "{\"role\":${std.json.encode(role)}}" }
+        lekhapoth.store.audit(mut db, entry, actor.user_id, "user.$action", "user", form_field(body, "user"), values, now_ms)?
+    } else {
+        let sent = form_field(body, "id")
+        let id = if sent.is_empty() { new_id.clone() } else { sent }
+        let name = form_field(body, "name").trim().clone()
+        let values = "{\"name\":${std.json.encode(name)},\"permissions\":${std.json.encode(std.text.join(ticked(body), " "))}}"
+        lekhapoth.store.audit(mut db, entry, actor.user_id, "role.$action", "role", id, values, now_ms)?
+    }
+}
+
+/// One change to moderation, all of it or none.
+priv fn moderate_whole(mut db: bsqlite.Database, actor: lekhapoth.domain.Actor, body: str, entry: str, now_ms: i64) -> bool needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let _ = bsqlite.Database.exec(mut db, "BEGIN IMMEDIATE")?
+    let done: Option<bool> = try moderate(mut db, actor, body, entry, now_ms)
+    let .Some(changed) = done else {
+        let _ = bsqlite.Database.exec(mut db, "ROLLBACK")?
+        fail std.Malformed { at: 0 }
+    }
+    let _ = bsqlite.Database.exec(mut db, "COMMIT")?
+    changed
+}
+
 priv fn administer(mut app: App, sent: Submission) -> Answer needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } fails { bsqlite.Error, std.Malformed, std.json.Bad, std.os.Errno } {
     let resolved = lekhapoth.tenant.Registry.resolve(mut app.registry, sent.host)?
     let .Active { tenant, site } = resolved else { return answer(plain(404, "not found"), "", .Unmatched) }
@@ -128,15 +197,22 @@ priv fn administer(mut app: App, sent: Submission) -> Answer needs { std.sys.Fs,
     let .Show { lang, page } = target else { return answer(plain(404, "not found"), tenant.id, .Unmatched) }
     let .Admin { section } = page else { return answer(plain(404, "not found"), tenant.id, .Unmatched) }
     if !same_origin(sent.origin, sent.host) { return answer(plain(403, "forbidden"), tenant.id, .Admin) }
-    if section != "users" && section != "roles" { return answer(plain(405, "method not allowed"), tenant.id, .Unmatched) }
+    if section != "users" && section != "roles" && section != "moderation" { return answer(plain(405, "method not allowed"), tenant.id, .Unmatched) }
     let now_ms = std.sys.Clock.wall().ns / 1_000_000
     let admission = admit(mut app.registry.sites[site], sent.cookie, section_permission(section), now_ms)?
     let .Admitted { actor } = admission else { return answer(plain(404, "not found"), tenant.id, .Admin) }
-    let done = if section == "users" {
-        change_users(mut app.registry.sites[site], actor, sent.body, now_ms)?
+    let entry = random_id()?
+    let new_id = random_id()?
+    let done = if section == "moderation" {
+        moderate_whole(mut app.registry.sites[site], actor, sent.body, entry, now_ms)?
     } else {
-        let new_id = random_id()?
-        change_roles(mut app.registry.sites[site], actor, sent.body, new_id)?
+        let changed = if section == "users" {
+            change_users(mut app.registry.sites[site], actor, sent.body, now_ms)?
+        } else {
+            change_roles(mut app.registry.sites[site], actor, sent.body, new_id)?
+        }
+        if changed { record(mut app.registry.sites[site], actor, section, sent.body, entry, new_id, now_ms)? }
+        changed
     }
     let code = lekhapoth.i18n.Lang.code(lang)
     if !done {
