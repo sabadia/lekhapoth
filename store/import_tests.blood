@@ -72,3 +72,18 @@ test "a bad dump changes nothing and says which line" {
         assert dump_refusal(.General, "$good\n$tampered")? == "3: the stored body differs from the source"
     }
 }
+
+test "a database that already holds something is left alone" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("import")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let db = open("${dir.path()}/site.db")?
+        defer bsqlite.Database.close(move db)
+        migrate(mut db, site_migrations().view_of())?
+        bsqlite.Database.exec(mut db, "INSERT INTO roles (id, name) VALUES ('r', 'custom')")?
+        // Nothing here collides with the role, so only the guard can refuse it.
+        let outcome: Option<ImportReport> = try import_dump(mut db, .General, dump_user())
+        assert outcome.is_none()
+        assert bsqlite.Database.query(mut db, "SELECT 1 FROM users")?.is_empty()
+    }
+}
