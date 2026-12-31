@@ -35,5 +35,12 @@ test "crawlers get public content only" {
         let results = body_of(respond(mut app, "first.example", "/en/search", "q=x").response)?
         assert results.contains("noindex") && !results.contains("canonical")
         assert body_of(respond(mut app, "first.example", "/en/read/none").response)?.contains("noindex")
+
+        // A preview copy tells every crawler to leave it out.
+        assert http.Response.header(respond(mut app, "first.example", "/en/read/one").response, "x-robots-tag") is .None
+        lekhapoth.store.set_setting(mut db, "search.indexing", "false", 2)?
+        for path in ["/en/read/one", "/sitemap.xml", "/api/v1/items"] {
+            assert http.Response.header(respond(mut app, "first.example", path).response, "x-robots-tag") == .Some("noindex")
+        }
     }
 }

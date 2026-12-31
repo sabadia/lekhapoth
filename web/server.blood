@@ -178,7 +178,8 @@ pub fn respond(mut app: App, host: str, path: str, query: str = "", client: str 
             .Unavailable => answer(plain(503, "unavailable"), "", .Unmatched)
             .Active { tenant, site } => {
                 let preferred = lekhapoth.i18n.parse_lang(tenant.default_language) ?? .Bn
-                match parse_path(path) {
+                let hidden = lekhapoth.store.setting(mut app.registry.sites[site], "search.indexing")? == .Some("false")
+                let got = match parse_path(path) {
                     .Health => answer(plain(200, "ok ${tenant.id}"), tenant.id, .Health)
                     .AgeOk => answer(confirm_age(query), tenant.id, .Redirect)
                     .Robots => answer(labelled(plain(200, robots(origin_of(host))), tenant.rating), tenant.id, .Seo)
@@ -240,6 +241,12 @@ pub fn respond(mut app: App, host: str, path: str, query: str = "", client: str 
                         let title = lekhapoth.tenant.Registry.site_name(mut app.registry, tenant, site)?
                         answer(not_found(lang ?? preferred, title), tenant.id, .Unmatched)
                     }
+                }
+                if hidden {
+                    let Answer { response, tenant: id, route } = got
+                    answer(http.Response.with_header(move response, "x-robots-tag", "noindex"), id, route)
+                } else {
+                    got
                 }
             }
         }

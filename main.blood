@@ -11,7 +11,7 @@ pub fn reply(command: str) -> Option<str> {
     }
 }
 
-const USAGE: str = "usage: lekhapoth version\n       lekhapoth serve DATA_DIR [PORT]\n       lekhapoth import-pg DATA_DIR TENANT_ID DUMP.jsonl\n       lekhapoth tenant add DATA_DIR ID adult|general HOSTNAME NAME [bn|en]\n"
+const USAGE: str = "usage: lekhapoth version\n       lekhapoth serve DATA_DIR [PORT]\n       lekhapoth import-pg DATA_DIR TENANT_ID DUMP.jsonl\n       lekhapoth tenant add DATA_DIR ID adult|general HOSTNAME NAME [bn|en]\n       lekhapoth tenant host DATA_DIR ID HOSTNAME\n       lekhapoth tenant indexing DATA_DIR ID on|off\n"
 
 const DEFAULT_PORT: u16 = 8080
 
@@ -66,6 +66,43 @@ fn run_tenant_add(data_dir: str, tenant: lekhapoth.store.Tenant, hostname: str) 
     }
 }
 
+fn run_tenant_host(data_dir: str, id: str, hostname: str) -> u8 needs { std.sys.Host } {
+    try {
+        let db = lekhapoth.tenant.open_control(data_dir)?
+        defer bsqlite.Database.close(move db)
+        lekhapoth.store.add_host(mut db, hostname, id)?
+        std.sys.Stdio.write_out("added $hostname to $id\n")?
+        0
+    } catch {
+        _ => {
+            std.sys.Stdio.eprintln("tenant host: refused (no such tenant, bad or taken hostname, or the database could not be written)")
+            1
+        }
+    }
+}
+
+/// Whether search engines may list the tenant; off for a preview copy.
+fn run_tenant_indexing(data_dir: str, id: str, state: str) -> u8 needs { std.sys.Host } {
+    try {
+        let control = lekhapoth.tenant.open_control(data_dir)?
+        defer bsqlite.Database.close(move control)
+        if lekhapoth.store.tenant_rating(mut control, id)? is .None {
+            std.sys.Stdio.eprintln("tenant indexing: there is no such tenant")
+            return 1
+        }
+        let site = lekhapoth.tenant.open_site(data_dir, id)?
+        defer bsqlite.Database.close(move site)
+        lekhapoth.store.set_setting(mut site, "search.indexing", if state == "on" { "true" } else { "false" }, std.sys.Clock.wall().ns / 1_000_000)?
+        std.sys.Stdio.write_out("indexing $state for $id\n")?
+        0
+    } catch {
+        _ => {
+            std.sys.Stdio.eprintln("tenant indexing: the setting could not be written")
+            1
+        }
+    }
+}
+
 fn run_import(data_dir: str, id: str, dump: str) -> u8 needs { std.sys.Host } {
     try {
         let control = lekhapoth.tenant.open_control(data_dir)?
@@ -113,6 +150,10 @@ pub fn main() -> u8 fails { std.sys.IoError } {
                 let tenant = lekhapoth.store.Tenant { id: args[3].clone(), name: args[6].clone(), rating, suspended: false, default_language: language }
                 return run_tenant_add(args[2], tenant, args[5])
             }
+        }
+        if command == "tenant" && args.len() == 5 && args[1] == "host" { return run_tenant_host(args[2], args[3], args[4]) }
+        if command == "tenant" && args.len() == 5 && args[1] == "indexing" && (args[4] == "on" || args[4] == "off") {
+            return run_tenant_indexing(args[2], args[3], args[4])
         }
         std.sys.Stdio.write_out(USAGE)?
         2

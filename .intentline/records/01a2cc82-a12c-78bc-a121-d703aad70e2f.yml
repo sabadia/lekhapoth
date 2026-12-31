@@ -1,0 +1,29 @@
+schema_version: 1
+id: 01a2cc82-a12c-78bc-a121-d703aad70e2f
+status: draft
+created_at: '2026-12-31T14:30:42Z'
+updated_at: '2026-12-31T14:30:42Z'
+affirmed_at: null
+affirmed_by: null
+author:
+  kind: agent
+  name: null
+  tool: claude-code
+goal: Serve a preview copy on a second hostname without competing with the live site in search
+constraints: []
+rejected: []
+assumptions: []
+falsifier: ''
+evidence: []
+links:
+- path: main.blood
+  start_line: null
+  end_line: null
+- path: web/server.blood
+  start_line: null
+  end_line: null
+adr: null
+risks: []
+source:
+  kind: flags
+  ref: null
