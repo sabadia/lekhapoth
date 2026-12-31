@@ -1,0 +1,35 @@
+schema_version: 1
+id: 01a2cc23-7e21-7ae8-9045-86f911bacb2d
+status: draft
+created_at: '2026-12-31T12:46:47Z'
+updated_at: '2026-12-31T12:46:47Z'
+affirmed_at: null
+affirmed_by: null
+author:
+  kind: agent
+  name: null
+  tool: claude-code
+goal: Keep existing API clients working, with the same field names and errors, without a database server
+constraints: []
+rejected: []
+assumptions: []
+falsifier: ''
+evidence: []
+links:
+- path: main.blood
+  start_line: null
+  end_line: null
+- path: observe/log.blood
+  start_line: null
+  end_line: null
+- path: package.blood
+  start_line: null
+  end_line: null
+- path: store/api.blood
+  start_line: null
+  end_line: null
+adr: null
+risks: []
+source:
+  kind: flags
+  ref: null
