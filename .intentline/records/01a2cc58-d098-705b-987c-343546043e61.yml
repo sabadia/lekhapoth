@@ -1,0 +1,29 @@
+schema_version: 1
+id: 01a2cc58-d098-705b-987c-343546043e61
+status: draft
+created_at: '2026-12-31T13:45:02Z'
+updated_at: '2026-12-31T13:45:02Z'
+affirmed_at: null
+affirmed_by: null
+author:
+  kind: agent
+  name: null
+  tool: claude-code
+goal: Update the server without giving GitHub access to it, and never leave it broken or lose data
+constraints: []
+rejected: []
+assumptions: []
+falsifier: ''
+evidence: []
+links:
+- path: main.blood
+  start_line: null
+  end_line: null
+- path: web/server.blood
+  start_line: null
+  end_line: null
+adr: null
+risks: []
+source:
+  kind: flags
+  ref: null

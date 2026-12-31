@@ -27,12 +27,17 @@ pub fn parse_port(text: str) -> Option<u16> {
 
 fn run_serve(data_dir: str, port: u16) -> u8 needs { std.sys.Host } {
     try {
+        let bind = std.sys.Env.var("LEKHAPOTH_BIND") ?? "127.0.0.1"
+        let .Some(addr) = lekhapoth.web.parse_bind(bind) else {
+            std.sys.Stdio.eprintln("serve: LEKHAPOTH_BIND must be one IPv4 address of this machine")
+            return 2
+        }
         let assets = lekhapoth.web.load_assets(std.sys.Env.var("LEKHAPOTH_ASSETS") ?? "assets")?
         let limiter = lekhapoth.web.api_limiter()?
         let registry = lekhapoth.tenant.Registry.open(data_dir)?
-        std.sys.Stdio.eprintln("listening on 127.0.0.1:$port")
+        std.sys.Stdio.eprintln("listening on $bind:$port")
         let log = lekhapoth.observe.Log.new("$data_dir/logs", std.sys.Clock.wall().ns / 1_000_000)
-        lekhapoth.web.serve(lekhapoth.web.App.new(move registry, move log, move assets, move limiter), port)?
+        lekhapoth.web.serve(lekhapoth.web.App.new(move registry, move log, move assets, move limiter), addr, port)?
         0
     } catch {
         std.sys.IoError { .. } => {
