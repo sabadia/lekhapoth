@@ -1,0 +1,128 @@
+namespace lekhapoth.web
+
+priv fn save_item_form(id: str, title: str, status: str, publish_at: str, body: str, extra: str) -> str {
+    "action=save&id=$id&title=$title&collection=c1&body=$body&synopsis=&tags=love+story%2C+river&status=$status&publish_at=$publish_at&visibility=public&language=bn&note=$extra"
+}
+
+priv fn only_item(mut db: bsqlite.Database, words: str) -> lekhapoth.store.ContentRow needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let rows = lekhapoth.store.content_list(mut db, lekhapoth.store.ContentFilter { words: words.clone(), state: "", collection_id: "" }, 9_000_000_000_000, 10, 0)?
+    assert rows.len() == 1
+    rows[0].clone()
+}
+
+priv fn page_text(app: std.sync.Shared<std.sync.Mutex<App>>, host: str, path: str, query: str, cookie: str) -> str needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } fails { std.Malformed } {
+    let response = std.sync.Shared.with_mutex(app, { mut a => respond(mut a, host, path, query, "", cookie).response })
+    body_of(response)?
+}
+
+test "content is written, scheduled, revised and taken down only by who may, in their own tenant" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("content")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let control = lekhapoth.tenant.open_control(dir.path())?
+        defer bsqlite.Database.close(move control)
+        lekhapoth.store.create_tenant(mut control, org("first", "First"), "first.example", 1)?
+        lekhapoth.store.create_tenant(mut control, org("second", "Second"), "second.example", 1)?
+        let shared = std.sync.Shared.new_mutex<App>(serving(dir.path())?)
+        defer std.sync.Shared.release_mutex_with(move shared, { move a => App.close(move a) })
+
+        let boss = registered(shared, "first.example", "boss%40example.com")
+        let writer = registered(shared, "first.example", "writer%40example.com")
+        let reader = registered(shared, "first.example", "reader%40example.com")
+        let db = lekhapoth.tenant.open_site(dir.path(), "first")?
+        defer bsqlite.Database.close(move db)
+        assert lekhapoth.store.make_owner(mut db, "boss@example.com", 2)?
+        let writer_id = (lekhapoth.store.user_by_email(mut db, "writer@example.com")?.map({ move u => u.id.clone() })) ?? ""
+        lekhapoth.store.grant_role(mut db, writer_id, "system-editor", "", 2)?
+        lekhapoth.store.save_collection(mut db, .General, lekhapoth.store.Collection { id: "c1", name: "নদী", slug: "nodi", description: "", visibility: "public", adult: false, language: "bn" }, 3)?
+
+        let path = "/en/admin/edit"
+        assert status_of(shared, "first.example", path, writer) == 200
+        assert status_of(shared, "first.example", "/en/admin/content", writer) == 200
+        assert status_of(shared, "first.example", path, reader) == 404
+        assert status_of(shared, "first.example", "/en/admin/content", reader) == 404
+        assert status_of(shared, "second.example", path, writer) == 302
+        let first_part = save_item_form("", "First+part", "published", "", "one%0D%0Atwo+three", "")
+        assert admin_submit(shared, admin_form("first.example", path, first_part, reader)).response.status == 404
+        assert admin_submit(shared, admin_form("second.example", path, first_part, writer)).response.status == 404
+
+        assert admin_submit(shared, admin_form("first.example", path, first_part, writer)).response.status == 303
+        let made = only_item(mut db, "First part")?
+        assert made.slug == "first-part" && made.created_by == writer_id
+        let item = lekhapoth.store.any_item(mut db, made.id)?
+        assert item.map({ move i => i.body == "one\ntwo three" && i.word_count == 3 && i.synopsis == "one two three" }) == .Some(true)
+        assert lekhapoth.store.item_tags(mut db, made.id)? == ["love-story", "river"]
+        assert status_of(shared, "first.example", "/en/read/first-part", "") == 200
+
+        // Drop-down lists are written whole, or the builder drops them silently.
+        assert page_text(shared, "first.example", "/en/admin/content", "", writer)?.contains("<select name=\"state\"")
+
+        // A preview renders the Markdown and changes nothing.
+        let looked = admin_submit(shared, admin_form("first.example", path, "action=preview&id=${made.id}&title=x&collection=c1&body=%2A%2Abold%2A%2A&status=draft", writer)).response
+        assert looked.status == 200 && body_of(looked)?.contains("<strong>bold</strong>")
+        assert only_item(mut db, "First part")?.title == "First part"
+
+        // A future time hides it from readers until then; the address stays.
+        let later = save_item_form(made.id, "Renamed", "published", "2099-01-01T10%3A00", "new+body", "later")
+        assert admin_submit(shared, admin_form("first.example", path, later, writer)).response.status == 303
+        let renamed = only_item(mut db, "Renamed")?
+        assert renamed.slug == "first-part" && lekhapoth.i18n.local_input(renamed.published_at) == "2099-01-01T10:00"
+        assert status_of(shared, "first.example", "/en/read/first-part", "") == 404
+        assert page_text(shared, "first.example", "/en/admin/content", "state=scheduled", writer)?.contains("Renamed")
+
+        let kept = lekhapoth.store.revisions(mut db, made.id, 5)?
+        assert kept.len() == 1 && kept[0].title == "First part" && kept[0].note == "later"
+        let back = "action=revert&id=${made.id}&revision=${kept[0].id}"
+        assert admin_submit(shared, admin_form("first.example", path, back, reader)).response.status == 404
+        assert admin_submit(shared, admin_form("first.example", path, back, writer)).response.status == 303
+        assert only_item(mut db, "First part")?.title == "First part"
+        assert lekhapoth.store.revisions(mut db, made.id, 5)?.len() == 2
+
+        // A general tenant takes no adult content, from the form or a revision.
+        let adult = "${save_item_form("", "Grown+up", "draft", "", "text", "")}&adult=on"
+        assert admin_submit(shared, admin_form("first.example", path, adult, writer)).response.status == 400
+        assert lekhapoth.store.content_list(mut db, lekhapoth.store.ContentFilter { words: "Grown", state: "", collection_id: "" }, 0, 10, 0)?.len() == 0
+
+        // An editor may not change another author's item, or take one down.
+        assert admin_submit(shared, admin_form("first.example", path, save_item_form("", "Owned+by+boss", "draft", "", "x", ""), boss)).response.status == 303
+        let theirs = only_item(mut db, "Owned by boss")?
+        assert status_of_query(shared, "first.example", path, "id=${theirs.id}", writer) == 404
+        assert admin_submit(shared, admin_form("first.example", path, save_item_form(theirs.id, "Taken", "draft", "", "x", ""), writer)).response.status == 403
+        assert admin_submit(shared, admin_form("first.example", path, "action=remove&id=${made.id}", writer)).response.status == 403
+        // One bulk action does the writer's own and skips the other.
+        let both = "action=unpublish&s_${made.id}=on&s_${theirs.id}=on"
+        assert admin_submit(shared, admin_form("first.example", "/en/admin/content", both, reader)).response.status == 404
+        assert admin_submit(shared, admin_form("second.example", "/en/admin/content", both, boss)).response.status == 404
+        let done = admin_submit(shared, admin_form("first.example", "/en/admin/content", both, writer)).response
+        assert done.status == 303 && http.Response.header(done, "location") == .Some("/en/admin/content?done=1&skipped=1")
+        assert only_item(mut db, "First part")?.status == "draft"
+        let published = "action=publish&s_${made.id}=on&s_${theirs.id}=on"
+        assert admin_submit(shared, admin_form("first.example", "/en/admin/content", published, boss)).response.status == 303
+        assert only_item(mut db, "Owned by boss")?.status == "published"
+        assert admin_submit(shared, admin_form("first.example", "/en/admin/content", "action=retag&tags=sea&s_${theirs.id}=on", boss)).response.status == 303
+        assert lekhapoth.store.item_tags(mut db, theirs.id)? == ["sea"]
+        assert admin_submit(shared, admin_form("first.example", "/en/admin/content", "action=reorder&order_${theirs.id}=7&s_${theirs.id}=on", boss)).response.status == 303
+        assert only_item(mut db, "Owned by boss")?.order_index == 7
+
+        assert admin_submit(shared, admin_form("first.example", path, "action=remove&id=${made.id}", boss)).response.status == 303
+        assert only_removed(mut db)? == 1
+        assert status_of(shared, "first.example", "/en/read/first-part", "") == 410
+        assert admin_submit(shared, admin_form("first.example", path, "action=restore&id=${made.id}", boss)).response.status == 303
+        assert only_removed(mut db)? == 0
+    }
+}
+
+priv fn only_removed(mut db: bsqlite.Database) -> u64 needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    lekhapoth.store.content_list(mut db, lekhapoth.store.ContentFilter { words: "", state: "removed", collection_id: "" }, 0, 10, 0)?.len()
+}
+
+priv fn status_of_query(app: std.sync.Shared<std.sync.Mutex<App>>, host: str, path: str, query: str, cookie: str) -> u16 needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } {
+    std.sync.Shared.with_mutex(app, { mut a => respond(mut a, host, path, query, "", cookie).response.status })
+}
+
+test "a datetime field reads back what it wrote" {
+    let at = lekhapoth.i18n.parse_local_input("2026-03-05T00:30")
+    assert at.map({ move t => lekhapoth.i18n.local_input(t) }) == .Some("2026-03-05T00:30")
+    assert lekhapoth.i18n.parse_local_input("2026-02-30T10:00").is_none()
+    assert lekhapoth.i18n.parse_local_input("tomorrow").is_none()
+}

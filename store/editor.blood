@@ -1,0 +1,228 @@
+namespace lekhapoth.store
+
+// What the admin reads and changes about content. Unlike the public queries
+// these see drafts, scheduled, private and removed items.
+
+/// An item as a row of the admin's list.
+@derive(Eq, Show)
+pub struct ContentRow {
+    pub id: str,
+    pub title: str,
+    pub slug: str,
+    pub status: str,
+    pub visibility: str,
+    pub adult: bool,
+    pub published_at: i64,
+    pub removed: bool,
+    /// The author's user id; empty for imported items.
+    pub created_by: str,
+    pub collection_id: str,
+    pub collection: str,
+    pub order_index: i64,
+}
+
+/// What the list is narrowed to; empty fields do not narrow.
+pub struct ContentFilter {
+    pub words: str,
+    /// `draft`, `published`, `scheduled`, `archived` or `removed`.
+    pub state: str,
+    pub collection_id: str,
+}
+
+@derive(Eq, Show)
+pub struct Choice {
+    pub id: str,
+    pub name: str,
+}
+
+@derive(Eq, Show)
+pub struct Revision {
+    pub id: str,
+    pub title: str,
+    pub synopsis: str,
+    pub body: str,
+    /// A JSON array of tag names.
+    pub tags: str,
+    pub word_count: i64,
+    pub note: str,
+    pub revised_at: i64,
+}
+
+priv const ROW_COLUMNS: str = "i.id, i.title, i.slug, i.status, i.visibility, i.content_rating, i.published_at, i.deleted_at IS NOT NULL, i.created_by, i.collection_id, c.name, i.order_index"
+
+priv fn read_row(rows: bsqlite.RowSet, row: u64) -> ContentRow fails { std.Malformed } {
+    ContentRow {
+        id: column(rows, row, 0)?,
+        title: column(rows, row, 1)?,
+        slug: column(rows, row, 2)?,
+        status: column(rows, row, 3)?,
+        visibility: column(rows, row, 4)?,
+        adult: column(rows, row, 5)? != "safe",
+        published_at: number(rows, row, 6),
+        removed: number(rows, row, 7) != 0,
+        created_by: column(rows, row, 8)?,
+        collection_id: column(rows, row, 9)?,
+        collection: column(rows, row, 10)?,
+        order_index: number(rows, row, 11),
+    }
+}
+
+/// Items the admin lists: a series in its reading order, otherwise the most
+/// recently changed first.
+pub fn content_list(mut db: bsqlite.Database, filter: ContentFilter, now_ms: i64, limit: u64, skip: u64) -> Vec<ContentRow> needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let state = if filter.state == "removed" {
+        "i.deleted_at IS NOT NULL"
+    } else if filter.state == "draft" || filter.state == "archived" {
+        "i.deleted_at IS NULL AND i.status = '${filter.state}'"
+    } else if filter.state == "published" {
+        "i.deleted_at IS NULL AND i.status = 'published' AND i.published_at <= ?1"
+    } else if filter.state == "scheduled" {
+        "i.deleted_at IS NULL AND i.status = 'published' AND i.published_at > ?1"
+    } else {
+        "i.deleted_at IS NULL"
+    }
+    let order = if filter.collection_id.is_empty() { "i.updated_at DESC, i.id" } else { "i.order_index, i.slug" }
+    let params: Vec<bsqlite.OwnedVal> = [.Int(now_ms), text(filter.words), text(filter.collection_id), .Int(limit.to_i64()), .Int(skip.to_i64())]
+    let rows = bsqlite.Database.query_params(mut db, "SELECT $ROW_COLUMNS FROM content_items i JOIN collections c ON c.id = i.collection_id WHERE $state AND ?1 >= 0 AND (?2 = '' OR instr(lower(i.title), lower(?2)) > 0 OR instr(i.slug, ?2) > 0) AND (?3 = '' OR i.collection_id = ?3) ORDER BY $order LIMIT ?4 OFFSET ?5", params.view_of())?
+    let out: Vec<ContentRow> = []
+    for row in 0..rows.len() { out.push(read_row(rows, row)?) }
+    out
+}
+
+pub fn content_row(mut db: bsqlite.Database, id: str) -> Option<ContentRow> needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let params: Vec<bsqlite.OwnedVal> = [text(id)]
+    let rows = bsqlite.Database.query_params(mut db, "SELECT $ROW_COLUMNS FROM content_items i JOIN collections c ON c.id = i.collection_id WHERE i.id = ?", params.view_of())?
+    if rows.is_empty() { return .None }
+    .Some(read_row(rows, 0)?)
+}
+
+/// An item whatever its state.
+pub fn any_item(mut db: bsqlite.Database, id: str) -> Option<Item> needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let params: Vec<bsqlite.OwnedVal> = [text(id)]
+    let rows = bsqlite.Database.query_params(mut db, "SELECT $ITEM_COLUMNS FROM content_items i WHERE i.id = ?", params.view_of())?
+    if rows.is_empty() { return .None }
+    .Some(read_item(rows, 0)?)
+}
+
+/// The collections an item may be put in.
+pub fn collection_choices(mut db: bsqlite.Database) -> Vec<Choice> needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let none: Vec<bsqlite.OwnedVal> = []
+    let rows = bsqlite.Database.query_params(mut db, "SELECT id, name FROM collections WHERE deleted_at IS NULL ORDER BY name, id", none.view_of())?
+    let out: Vec<Choice> = []
+    for row in 0..rows.len() { out.push(Choice { id: column(rows, row, 0)?, name: column(rows, row, 1)? }) }
+    out
+}
+
+/// Item slugs, live or retired, that start like `base`: a new slug avoids them.
+pub fn item_slugs_like(mut db: bsqlite.Database, base: str) -> Vec<str> needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    // A numbered slug may cut the end of a long base, never this much of it.
+    let stem = base[0..std.num.min(base.len(), 70)].clone()
+    let params: Vec<bsqlite.OwnedVal> = [text(stem)]
+    let out: Vec<str> = []
+    for sql in ["SELECT slug FROM content_items WHERE instr(slug, ?) = 1", "SELECT alias FROM slug_aliases WHERE kind = 'item' AND instr(alias, ?) = 1"] {
+        let rows = bsqlite.Database.query_params(mut db, sql, params.view_of())?
+        for row in 0..rows.len() { out.push(column(rows, row, 0)?) }
+    }
+    out
+}
+
+pub fn set_author(mut db: bsqlite.Database, id: str, user_id: str) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let params: Vec<bsqlite.OwnedVal> = [text(user_id), text(id)]
+    let _ = bsqlite.Database.exec_params(mut db, "UPDATE content_items SET created_by = ? WHERE id = ?", params.view_of())?
+}
+
+/// Replaces an item's tags, keeping the given order.
+pub fn set_item_tags(mut db: bsqlite.Database, item_id: str, tags: Vec<str>) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let of: Vec<bsqlite.OwnedVal> = [text(item_id)]
+    let _ = bsqlite.Database.exec_params(mut db, "DELETE FROM item_tags WHERE item_id = ?", of.view_of())?
+    for i in 0..tags.len() {
+        let params: Vec<bsqlite.OwnedVal> = [text(item_id), text(tags[i]), .Int(i.to_i64())]
+        let _ = bsqlite.Database.exec_params(mut db, "INSERT OR IGNORE INTO item_tags (item_id, tag, position) VALUES (?, ?, ?)", params.view_of())?
+    }
+}
+
+/// Keeps what an item holds now, before it is changed.
+pub fn keep_revision(mut db: bsqlite.Database, id: str, item_id: str, note: str, now_ms: i64) needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let .Some(item) = any_item(mut db, item_id)? else { return }
+    let tags = std.json.encode(item_tags(mut db, item_id)?)
+    let params: Vec<bsqlite.OwnedVal> = [
+        text(id), text(item_id), text(item.title), optional(item.body), text(item.synopsis), text(tags),
+        .Int(item.word_count), optional(note), .Int(now_ms),
+    ]
+    let _ = bsqlite.Database.exec_params(mut db, "INSERT INTO content_revisions (id, content_item_id, title, body, synopsis, tags, word_count, change_summary, revised_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", params.view_of())?
+}
+
+priv const REVISION_COLUMNS: str = "id, title, synopsis, body, tags, word_count, change_summary, revised_at"
+
+priv fn read_revision(rows: bsqlite.RowSet, row: u64) -> Revision fails { std.Malformed } {
+    Revision {
+        id: column(rows, row, 0)?,
+        title: column(rows, row, 1)?,
+        synopsis: column(rows, row, 2)?,
+        body: column(rows, row, 3)?,
+        tags: column(rows, row, 4)?,
+        word_count: number(rows, row, 5),
+        note: column(rows, row, 6)?,
+        revised_at: number(rows, row, 7),
+    }
+}
+
+/// The newest revisions of an item, without their bodies.
+pub fn revisions(mut db: bsqlite.Database, item_id: str, limit: u64) -> Vec<Revision> needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let params: Vec<bsqlite.OwnedVal> = [text(item_id), .Int(limit.to_i64())]
+    let listed = REVISION_COLUMNS.replace("body,", "NULL,")
+    let rows = bsqlite.Database.query_params(mut db, "SELECT $listed FROM content_revisions WHERE content_item_id = ? ORDER BY revised_at DESC, rowid DESC LIMIT ?", params.view_of())?
+    let out: Vec<Revision> = []
+    for row in 0..rows.len() { out.push(read_revision(rows, row)?) }
+    out
+}
+
+/// One revision of that item; another item's is not found.
+pub fn revision_of(mut db: bsqlite.Database, item_id: str, id: str) -> Option<Revision> needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let params: Vec<bsqlite.OwnedVal> = [text(item_id), text(id)]
+    let rows = bsqlite.Database.query_params(mut db, "SELECT $REVISION_COLUMNS FROM content_revisions WHERE content_item_id = ? AND id = ?", params.view_of())?
+    if rows.is_empty() { return .None }
+    .Some(read_revision(rows, 0)?)
+}
+
+/// Takes an item down, or with `removed` false puts it back. Nothing is erased.
+pub fn set_removed(mut db: bsqlite.Database, id: str, removed: bool, now_ms: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let params: Vec<bsqlite.OwnedVal> = [if removed { .Int(now_ms) } else { .Null }, .Int(now_ms), text(id)]
+    let _ = bsqlite.Database.exec_params(mut db, "UPDATE content_items SET deleted_at = ?, updated_at = ? WHERE id = ?", params.view_of())?
+}
+
+/// Publishes now, keeping the date of what is already published and a date
+/// planned in the future.
+pub fn publish_item(mut db: bsqlite.Database, id: str, now_ms: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let params: Vec<bsqlite.OwnedVal> = [.Int(now_ms), text(id)]
+    let _ = bsqlite.Database.exec_params(mut db, "UPDATE content_items SET published_at = CASE WHEN status = 'published' OR published_at > ?1 THEN published_at ELSE ?1 END, status = 'published', updated_at = ?1 WHERE id = ?2", params.view_of())?
+}
+
+pub fn unpublish_item(mut db: bsqlite.Database, id: str, now_ms: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let params: Vec<bsqlite.OwnedVal> = [.Int(now_ms), text(id)]
+    let _ = bsqlite.Database.exec_params(mut db, "UPDATE content_items SET status = 'draft', updated_at = ? WHERE id = ?", params.view_of())?
+}
+
+pub fn move_item(mut db: bsqlite.Database, id: str, collection_id: str, now_ms: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let params: Vec<bsqlite.OwnedVal> = [text(collection_id), .Int(now_ms), text(id)]
+    let _ = bsqlite.Database.exec_params(mut db, "UPDATE content_items SET collection_id = ?, updated_at = ? WHERE id = ?", params.view_of())?
+}
+
+pub fn order_item(mut db: bsqlite.Database, id: str, order_index: i64, now_ms: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let params: Vec<bsqlite.OwnedVal> = [.Int(order_index), .Int(now_ms), text(id), .Int(order_index)]
+    let _ = bsqlite.Database.exec_params(mut db, "UPDATE content_items SET order_index = ?, updated_at = ? WHERE id = ? AND order_index <> ?", params.view_of())?
+}
+
+/// Starts a change of several statements.
+pub fn begin_change(mut db: bsqlite.Database) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = bsqlite.Database.exec(mut db, "BEGIN IMMEDIATE")?
+}
+
+pub fn commit_change(mut db: bsqlite.Database) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = bsqlite.Database.exec(mut db, "COMMIT")?
+}
+
+/// Drops a change that was begun and not committed; does nothing otherwise.
+pub fn abandon_change(mut db: bsqlite.Database) needs { std.sys.Fs } fails { bsqlite.Error } {
+    if bsqlite.Database.is_in_transaction(db) { let _ = bsqlite.Database.exec(mut db, "ROLLBACK")? }
+}

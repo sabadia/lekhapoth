@@ -100,7 +100,7 @@ priv fn moved(lang: lekhapoth.i18n.Lang, path: str) -> http.Response {
 }
 
 /// A reader page of one tenant, from its database.
-priv fn page_response(mut db: bsqlite.Database, lang: lekhapoth.i18n.Lang, page: Page, query: str, site: str, now_ms: i64, cookie: str) -> http.Response needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+priv fn page_response(mut db: bsqlite.Database, lang: lekhapoth.i18n.Lang, rating: lekhapoth.domain.Rating, page: Page, query: str, site: str, now_ms: i64, cookie: str) -> http.Response needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
     match page {
         .Home => {
             let latest = lekhapoth.store.latest_items(mut db, now_ms, 12)?
@@ -181,7 +181,7 @@ priv fn page_response(mut db: bsqlite.Database, lang: lekhapoth.i18n.Lang, page:
             }
             shown(200, lang, site, "/account", lekhapoth.i18n.tr(lang, .Account), account_content(lang, user.display_name, user.email, "", lekhapoth.store.email_verified(mut db, user.id)?))
         }
-        .Admin { section } => admin_page(mut db, lang, site, section, query, cookie, now_ms)?
+        .Admin { section } => admin_page(mut db, lang, rating, site, section, query, cookie, now_ms)?
         .Library => {
             let .Some(user) = reader(mut db, cookie, now_ms)? else { return redirect("/${lekhapoth.i18n.Lang.code(lang)}/signin") }
             lekhapoth.store.ensure_system_lists(mut db, user.id, now_ms)?
@@ -287,7 +287,7 @@ pub fn respond(mut app: App, host: str, path: str, query: str = "", client: str 
                         let title = lekhapoth.tenant.Registry.site_name(mut app.registry, tenant, site)?
                         let route = route_of(page)
                         let now_ms = std.sys.Clock.wall().ns / 1_000_000
-                        let response = page_response(mut app.registry.sites[site], lang, page, query, title, now_ms, cookie)?
+                        let response = page_response(mut app.registry.sites[site], lang, tenant.rating, page, query, title, now_ms, cookie)?
                         if response.status == 200 || response.status == 404 || response.status == 410 {
                             let linked = page is .Reset || page is .Verify
                             let personal = page is .SignIn || page is .SignUp || page is .Account || page is .Admin { .. } || page is .Library || page is .Following || page is .ReadingList { .. } || page is .Forgot || linked
@@ -472,13 +472,18 @@ layer Site(app: std.sync.Shared<std.sync.Mutex<App>>): http.Exchange needs { std
         // A path with a POST route of its own needs its GET declared too.
         rb.add_with_plan(.Get, "/bn/library/*rest", 6, http.BodyPlan.Discard)?
         rb.add_with_plan(.Get, "/en/library/*rest", 7, http.BodyPlan.Discard)?
+        // Chapters are long; only the editor takes a large body.
+        rb.add_with_plan(.Post, "/bn/admin/edit", 8, http.BodyPlan.Worker { max_bytes: Option<u64>.Some(EDITOR_FORM_BYTES) })?
+        rb.add_with_plan(.Post, "/en/admin/edit", 9, http.BodyPlan.Worker { max_bytes: Option<u64>.Some(EDITOR_FORM_BYTES) })?
+        rb.add_with_plan(.Get, "/bn/admin/edit", 10, http.BodyPlan.Discard)?
+        rb.add_with_plan(.Get, "/en/admin/edit", 11, http.BodyPlan.Discard)?
         rb.add_with_plan(.Post, "/*rest", 3, http.BodyPlan.Worker { max_bytes: Option<u64>.Some(4096) })?
     }
 
     fn handle(meta: http.RequestMeta, mut req: http.Request, body: http.CompletedBody) -> http.Outcome {
         if http.unmatched_response(req) is .Some(unmatched) { return .Reply(unmatched) }
         // Reached only with no worker threads; normally `Forms` takes these.
-        if meta.route_id >= 3 && meta.route_id <= 5 { return .Reply(posted(app, req)) }
+        if (meta.route_id >= 3 && meta.route_id <= 5) || meta.route_id == 8 || meta.route_id == 9 { return .Reply(posted(app, req)) }
         let host = (req.header("host") ?? "").clone()
         let decoded: Option<str> = try std.text.from_utf8_slice(req.path())
         let .Some(path) = decoded else { return .Reply(plain(400, "bad request")) }
@@ -525,7 +530,8 @@ pub fn serve(move app: App, addr: u32, port: u16) needs { std.sys.Host, std.task
             // Failures are caught so that the workers are always stopped and joined.
             let ran: bool = provide { http.WorkerLane.FromPool(pool), Site(shared), http.Ticker.None, http.PipeLane.None } {
                 try {
-                    http.serve_exchange(port, http.ServeOptions { addr })?
+                    // Raised from 1 MiB for the editor; every other route sets a lower cap.
+                    http.serve_exchange(port, http.ServeOptions { addr, config: http.Config { max_body: EDITOR_FORM_BYTES } })?
                     true
                 } catch {
                     std.sys.IoError { .. } => false

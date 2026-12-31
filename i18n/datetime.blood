@@ -1,0 +1,41 @@
+namespace lekhapoth.i18n
+
+// The value of a `datetime-local` field, read and written as Bangladesh time,
+// like the dates the pages show.
+
+/// `2026-01-05T09:30`, or empty for a time no field can show.
+pub fn local_input(unix_ms: i64) -> str {
+    if unix_ms < 0 || unix_ms > 253_000_000_000_000 { return "" }
+    let shifted = unix_ms + DHAKA_MS
+    let d = std.time.civil_from_days(shifted / DAY_MS)
+    let month: u8 = d.month
+    let day: u8 = d.day
+    let minutes = (shifted % DAY_MS) / 60_000
+    let year: i32 = d.year
+    "$year-${two(month.to_i64())}-${two(day.to_i64())}T${two(minutes / 60)}:${two(minutes % 60)}"
+}
+
+priv fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+priv fn digits(s: str) -> Option<u64> {
+    let n: Option<u64> = try std.num.parse_u64(s)
+    n
+}
+
+/// The time a field's value names; `None` when it names none.
+pub fn parse_local_input(value: str) -> Option<i64> {
+    let halves = value.split("T")
+    if halves.len() != 2 { return .None }
+    let date = halves[0].split("-")
+    let time = halves[1].split(":")
+    if date.len() != 3 || time.len() < 2 { return .None }
+    let .Some(year) = digits(date[0]) else { return .None }
+    let .Some(month) = digits(date[1]) else { return .None }
+    let .Some(day) = digits(date[2]) else { return .None }
+    let .Some(hour) = digits(time[0]) else { return .None }
+    let .Some(minute) = digits(time[1]) else { return .None }
+    if year < 1970 || year > 9999 || month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 { return .None }
+    let found: Option<std.time.Date> = try std.time.date(year.to_i64().to_i32(), std.time.Month(month.to_u8()), std.time.Day(day.to_u8()))
+    let .Some(d) = found else { return .None }
+    .Some(std.time.days_from_civil(d) * DAY_MS + (hour * 60 + minute).to_i64() * 60_000 - DHAKA_MS)
+}

@@ -124,6 +124,48 @@ pub enum Msg {
     Follow,
     Unfollow,
     Following,
+    Content,
+    NewItem,
+    EditItem,
+    ItemTitle,
+    Body,
+    Synopsis,
+    TagsHint,
+    Visibility,
+    Public,
+    Unlisted,
+    Private,
+    Draft,
+    Scheduled,
+    Archived,
+    Removed,
+    PublishAt,
+    AdultContent,
+    LanguageField,
+    Preview,
+    TakeDown,
+    Restore,
+    Revisions,
+    Revert,
+    NoRevisions,
+    ChangeNote,
+    Apply,
+    Action,
+    Publish,
+    Unpublish,
+    Retag,
+    MoveToSeries,
+    SaveOrder,
+    Order,
+    AllStates,
+    Saved,
+    Changed,
+    Skipped,
+    NeedTitle,
+    NeedBody,
+    AdultNotAllowed,
+    BadDate,
+    NothingHere,
 }
 
 /// `(Bangla, English)`.
@@ -243,6 +285,48 @@ priv fn both(msg: Msg) -> (str, str) {
         .Follow => ("অনুসরণ করুন", "Follow")
         .Unfollow => ("অনুসরণ বন্ধ করুন", "Unfollow")
         .Following => ("অনুসরণ", "Following")
+        .Content => ("লেখা", "Content")
+        .NewItem => ("নতুন লেখা", "New item")
+        .EditItem => ("লেখা সম্পাদনা", "Edit item")
+        .ItemTitle => ("শিরোনাম", "Title")
+        .Body => ("মূল লেখা (Markdown)", "Body (Markdown)")
+        .Synopsis => ("সারসংক্ষেপ (ফাঁকা রাখলে লেখা থেকে নেওয়া হবে)", "Synopsis (left empty, taken from the body)")
+        .TagsHint => ("ট্যাগ, কমা দিয়ে আলাদা", "Tags, separated by commas")
+        .Visibility => ("কারা দেখবে", "Visibility")
+        .Public => ("সবার জন্য", "Public")
+        .Unlisted => ("শুধু লিংক থাকলে", "Unlisted")
+        .Private => ("ব্যক্তিগত", "Private")
+        .Draft => ("খসড়া", "Draft")
+        .Scheduled => ("নির্ধারিত", "Scheduled")
+        .Archived => ("সংরক্ষিত", "Archived")
+        .Removed => ("সরানো হয়েছে", "Removed")
+        .PublishAt => ("প্রকাশের সময় (বাংলাদেশ সময়; ভবিষ্যতের সময় দিলে তখন প্রকাশ হবে)", "Publish at (Bangladesh time; a future time schedules it)")
+        .AdultContent => ("প্রাপ্তবয়স্কদের লেখা", "Adult content")
+        .LanguageField => ("ভাষা", "Language")
+        .Preview => ("প্রাকদর্শন", "Preview")
+        .TakeDown => ("সরিয়ে ফেলুন", "Take down")
+        .Restore => ("ফিরিয়ে আনুন", "Restore")
+        .Revisions => ("আগের সংস্করণ", "Revisions")
+        .Revert => ("এই সংস্করণে ফিরুন", "Revert to this")
+        .NoRevisions => ("কোনো আগের সংস্করণ নেই।", "No earlier revisions.")
+        .ChangeNote => ("কী বদলালেন (ঐচ্ছিক)", "What changed (optional)")
+        .Apply => ("প্রয়োগ করুন", "Apply")
+        .Action => ("কাজ", "Action")
+        .Publish => ("প্রকাশ করুন", "Publish")
+        .Unpublish => ("খসড়ায় নিন", "Unpublish")
+        .Retag => ("ট্যাগ বদলান", "Replace tags")
+        .MoveToSeries => ("অন্য সিরিজে নিন", "Move to series")
+        .SaveOrder => ("ক্রম সংরক্ষণ করুন", "Save the order")
+        .Order => ("ক্রম", "Order")
+        .AllStates => ("সব", "All")
+        .Saved => ("সংরক্ষণ হয়েছে।", "Saved.")
+        .Changed => ("বদলানো হয়েছে", "Changed")
+        .Skipped => ("বাদ পড়েছে", "Skipped")
+        .NeedTitle => ("শিরোনাম ও সিরিজ দিন।", "A title and a series are needed.")
+        .NeedBody => ("প্রকাশ করতে মূল লেখা লাগবে।", "Publishing needs a body.")
+        .AdultNotAllowed => ("এই সাইট সবার জন্য, তাই প্রাপ্তবয়স্কদের লেখা রাখা যাবে না।", "This site is for a general audience and cannot hold adult content.")
+        .BadDate => ("প্রকাশের সময়টি ঠিক নয়।", "The publishing time is not valid.")
+        .NothingHere => ("কিছু নেই।", "Nothing here.")
     }
 }
 
@@ -256,5 +340,5 @@ pub fn tr(lang: Lang, msg: Msg) -> str {
 
 /// Every message, for tests that walk them.
 pub fn all_messages() -> Vec<Msg> {
-    [.Home, .Series, .Tags, .Search, .SkipToContent, .ChangeLanguage, .Words, .Part, .CoverImage, .Published, .PreviousPart, .NextPart, .NoPreviousPart, .LastPart, .MoreLikeThis, .JustPublished, .AllSeries, .SeeAllSeries, .SeeAllTags, .NothingPublished, .PreviousPage, .NextPage, .AllParts, .StartReading, .Status, .Ongoing, .Completed, .Parts, .LastUpdated, .NoPartsInSeries, .NoPartsWithTag, .SearchPlaceholder, .Results, .NoResults, .NotFoundTitle, .NotFoundBody, .BackHome, .RemovedTitle, .RemovedBody, .Privacy, .Terms, .About, .AdultMark, .AgeTitle, .AgeBody, .AgeConfirm, .AgeDecline, .SignIn, .SignUp, .SignOut, .Account, .Email, .Password, .YourName, .BadSignIn, .SignUpRules, .SignUpFailed, .TooManyTries, .NoAccount, .HaveAccount, .DeleteAccount, .DeleteWarning, .ForgotPassword, .SendLink, .LinkSent, .LinkExpired, .NewPassword, .ConfirmEmail, .EmailConfirmed, .NotConfirmed, .SendAgain, .VerifySubject, .VerifyMail, .ResetSubject, .ResetMail, .SaveOffline, .RemoveOffline, .Admin, .Users, .Roles, .Suspended, .Suspend, .Activate, .Remove, .AddRole, .NewRole, .RoleName, .RoleRank, .Save, .NotAllowed, .Library, .Favorites, .WatchLater, .History, .NewList, .ListName, .DeleteList, .ClearHistory, .MoveUp, .NothingSaved, .Like, .Dislike, .Rating, .Report, .ReportDetails, .ReasonIllegal, .ReasonNonConsensual, .ReasonMinor, .ReasonCopyright, .ReasonSpam, .ReasonOther, .Follow, .Unfollow, .Following]
+    [.Home, .Series, .Tags, .Search, .SkipToContent, .ChangeLanguage, .Words, .Part, .CoverImage, .Published, .PreviousPart, .NextPart, .NoPreviousPart, .LastPart, .MoreLikeThis, .JustPublished, .AllSeries, .SeeAllSeries, .SeeAllTags, .NothingPublished, .PreviousPage, .NextPage, .AllParts, .StartReading, .Status, .Ongoing, .Completed, .Parts, .LastUpdated, .NoPartsInSeries, .NoPartsWithTag, .SearchPlaceholder, .Results, .NoResults, .NotFoundTitle, .NotFoundBody, .BackHome, .RemovedTitle, .RemovedBody, .Privacy, .Terms, .About, .AdultMark, .AgeTitle, .AgeBody, .AgeConfirm, .AgeDecline, .SignIn, .SignUp, .SignOut, .Account, .Email, .Password, .YourName, .BadSignIn, .SignUpRules, .SignUpFailed, .TooManyTries, .NoAccount, .HaveAccount, .DeleteAccount, .DeleteWarning, .ForgotPassword, .SendLink, .LinkSent, .LinkExpired, .NewPassword, .ConfirmEmail, .EmailConfirmed, .NotConfirmed, .SendAgain, .VerifySubject, .VerifyMail, .ResetSubject, .ResetMail, .SaveOffline, .RemoveOffline, .Admin, .Users, .Roles, .Suspended, .Suspend, .Activate, .Remove, .AddRole, .NewRole, .RoleName, .RoleRank, .Save, .NotAllowed, .Library, .Favorites, .WatchLater, .History, .NewList, .ListName, .DeleteList, .ClearHistory, .MoveUp, .NothingSaved, .Like, .Dislike, .Rating, .Report, .ReportDetails, .ReasonIllegal, .ReasonNonConsensual, .ReasonMinor, .ReasonCopyright, .ReasonSpam, .ReasonOther, .Follow, .Unfollow, .Following, .Content, .NewItem, .EditItem, .ItemTitle, .Body, .Synopsis, .TagsHint, .Visibility, .Public, .Unlisted, .Private, .Draft, .Scheduled, .Archived, .Removed, .PublishAt, .AdultContent, .LanguageField, .Preview, .TakeDown, .Restore, .Revisions, .Revert, .NoRevisions, .ChangeNote, .Apply, .Action, .Publish, .Unpublish, .Retag, .MoveToSeries, .SaveOrder, .Order, .AllStates, .Saved, .Changed, .Skipped, .NeedTitle, .NeedBody, .AdultNotAllowed, .BadDate, .NothingHere]
 }
