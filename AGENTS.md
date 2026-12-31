@@ -7,6 +7,7 @@ Run `blood check` and `blood test` after edits (both auto-sync disk).
 - One issue, one branch, one PR. Conventional Commit titles, `Refs #N` in commits, `Closes #N` in the PR.
 - Before pushing: `blood check`, `blood lint`, `blood test`, `blood test --release`, `sh scripts/ci/guard.sh`, `intentline check`.
 - `main` is protected. Squash merge once the `gate` check is green.
+- Release PRs: GitHub holds their CI run for approval. Approve it (`gh api -X POST repos/{owner}/{repo}/actions/runs/{id}/approve`), then merge on green.
 - Move the issue on the project board: Todo, In progress, In review, Done.
 - The repository is public: no content, dumps, media, tokens, real emails or server addresses. Fixtures are synthetic.
 - Ask the owner before adding any dependency.

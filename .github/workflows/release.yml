@@ -25,20 +25,12 @@ jobs:
       contents: write
       pull-requests: write
       issues: write
-      actions: write
     outputs:
       created: ${{ steps.rp.outputs.release_created }}
       tag: ${{ steps.rp.outputs.tag_name }}
     steps:
       - uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc # v5.0.4
         id: rp
-      # A PR opened with GITHUB_TOKEN triggers no workflows, so start CI on it.
-      - if: steps.rp.outputs.prs_created == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          PR: ${{ steps.rp.outputs.pr }}
-        run: gh workflow run ci.yml --ref "$(printf '%s' "$PR" | jq -r .headBranchName)"
 
   artifacts:
     needs: release-please
@@ -61,14 +53,7 @@ jobs:
         with:
           ref: ${{ env.TAG }}
       - uses: ./.github/actions/setup-blood
-      - env:
-          BLOOD_CPU: generic # the VPS CPU may be older than the runner's
-        run: |
-          mkdir dist
-          blood build lekhapoth.main -o dist/lekhapoth version
-          dist/lekhapoth version
-          tar -czf "lekhapoth-linux-$ARCH.tar.gz" -C dist lekhapoth
-          sha256sum "lekhapoth-linux-$ARCH.tar.gz" > "SHA256SUMS-$ARCH.txt"
+      - run: sh scripts/ci/build.sh "$ARCH"
       - env:
           GH_TOKEN: ${{ github.token }}
         run: gh release upload "$TAG" "lekhapoth-linux-$ARCH.tar.gz" "SHA256SUMS-$ARCH.txt" --clobber

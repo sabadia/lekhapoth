@@ -5,7 +5,6 @@ on:
     types: [opened, synchronize, reopened, edited]
   push:
     branches: [main]
-  workflow_dispatch: # release.yml starts it for the release PR
 
 permissions:
   contents: read
@@ -48,9 +47,8 @@ jobs:
       - run: blood lint
       - run: blood test
       - run: blood test --release
-      - run: blood build lekhapoth.main -o "$RUNNER_TEMP/lekhapoth"
-      - name: Smoke test
-        run: '"$RUNNER_TEMP/lekhapoth" version'
+      - name: Build, run and package
+        run: sh scripts/ci/build.sh "$(uname -m)"
 
   # The one required check: everything above must have succeeded.
   gate:
