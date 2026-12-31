@@ -52,21 +52,44 @@ priv fn tag_chips(mut b: html.Buffer, lang: lekhapoth.i18n.Lang, tags: Vec<str>)
     b.close("ul")
 }
 
-pub fn home_content(lang: lekhapoth.i18n.Lang, site: str, latest: Vec<lekhapoth.store.Item>, series: Vec<lekhapoth.store.SeriesCard>) -> str {
+pub fn home_content(lang: lekhapoth.i18n.Lang, site: str, latest: Vec<lekhapoth.store.Item>, series: Vec<lekhapoth.store.SeriesCard>, sections: Vec<str> = ["latest", "series"], intro: str = "", tags: Vec<lekhapoth.store.TagCount> = []) -> str {
     let b = html.Buffer.new()
     b.element("h1", [], site)
+    if !intro.trim().is_empty() {
+        b.open("div", [("class", "prose")])
+        b.raw_trusted(md.to_html(intro))
+        b.close("div")
+    }
     if latest.is_empty() {
         b.element("p", [("class", "meta")], t(lang, .NothingPublished))
         return b.to_str()
     }
-    b.element("h2", [], t(lang, .JustPublished))
-    item_cards(mut b, lang, latest)
-    b.element("h2", [], t(lang, .AllSeries))
-    let shown: Vec<lekhapoth.store.SeriesCard> = []
-    for i in 0..std.num.min(series.len(), 6) { shown.push(series[i].clone()) }
-    series_cards(mut b, lang, shown)
-    anchor(mut b, "${base(lang)}/series", "button", t(lang, .SeeAllSeries))
+    for section in sections {
+        if section == "latest" {
+            b.element("h2", [], t(lang, .JustPublished))
+            item_cards(mut b, lang, latest)
+        } else if section == "series" {
+            b.element("h2", [], t(lang, .AllSeries))
+            let shown: Vec<lekhapoth.store.SeriesCard> = []
+            for i in 0..std.num.min(series.len(), 6) { shown.push(series[i].clone()) }
+            series_cards(mut b, lang, shown)
+            anchor(mut b, "${base(lang)}/series", "button", t(lang, .SeeAllSeries))
+        } else if !tags.is_empty() {
+            b.element("h2", [], t(lang, .Tags))
+            count_chips(mut b, lang, tags)
+        }
+    }
     b.to_str()
+}
+
+priv fn count_chips(mut b: html.Buffer, lang: lekhapoth.i18n.Lang, tags: Vec<lekhapoth.store.TagCount>) {
+    b.open("ul", [("class", "chips")])
+    for i in 0..tags.len() {
+        b.open("li", [])
+        anchor(mut b, "${base(lang)}/tag/${encoded(tags[i].tag)}", "", "${tags[i].tag} (${lekhapoth.i18n.number(lang, tags[i].count)})")
+        b.close("li")
+    }
+    b.close("ul")
 }
 
 pub fn series_list_content(lang: lekhapoth.i18n.Lang, series: Vec<lekhapoth.store.SeriesCard>) -> str {
@@ -100,7 +123,7 @@ priv fn rendered(body: str, format: str) -> str {
 }
 
 /// A chapter with its neighbours in `parts`, its series' reading order.
-pub fn read_content(lang: lekhapoth.i18n.Lang, item: lekhapoth.store.Item, series: Option<lekhapoth.store.SeriesCard>, parts: Vec<lekhapoth.store.Item>, tags: Vec<str>) -> str {
+pub fn read_content(lang: lekhapoth.i18n.Lang, item: lekhapoth.store.Item, series: Option<lekhapoth.store.SeriesCard>, parts: Vec<lekhapoth.store.Item>, tags: Vec<str>, offline: bool = true) -> str {
     let b = html.Buffer.new()
     b.open("article", [])
     if series is .Some(s) {
@@ -114,11 +137,13 @@ pub fn read_content(lang: lekhapoth.i18n.Lang, item: lekhapoth.store.Item, serie
     b.raw_trusted(rendered(item.body, item.body_format))
     b.close("div")
     b.close("article")
-    // Shown by the script, so without one there is no dead button.
-    b.open("p", [])
-    b.element("button", [("type", "button"), ("class", "button"), ("id", "save-offline"), ("hidden", "hidden"), ("data-save", t(lang, .SaveOffline)), ("data-remove", t(lang, .RemoveOffline))], t(lang, .SaveOffline))
-    b.close("p")
-    b.raw_trusted("<script src=\"/assets/offline.js?v=${lekhapoth.VERSION}\" defer></script>")
+    if offline {
+        // Shown by the script, so without one there is no dead button.
+        b.open("p", [])
+        b.element("button", [("type", "button"), ("class", "button"), ("id", "save-offline"), ("hidden", "hidden"), ("data-save", t(lang, .SaveOffline)), ("data-remove", t(lang, .RemoveOffline))], t(lang, .SaveOffline))
+        b.close("p")
+        b.raw_trusted("<script src=\"/assets/offline.js?v=${lekhapoth.VERSION}\" defer></script>")
+    }
 
     // An unlisted chapter is in no reading order, so it has no neighbours.
     let at: Option<u64> = .None
@@ -146,13 +171,7 @@ pub fn read_content(lang: lekhapoth.i18n.Lang, item: lekhapoth.store.Item, serie
 pub fn tags_content(lang: lekhapoth.i18n.Lang, tags: Vec<lekhapoth.store.TagCount>) -> str {
     let b = html.Buffer.new()
     b.element("h1", [], t(lang, .Tags))
-    b.open("ul", [("class", "chips")])
-    for i in 0..tags.len() {
-        b.open("li", [])
-        anchor(mut b, "${base(lang)}/tag/${encoded(tags[i].tag)}", "", "${tags[i].tag} (${lekhapoth.i18n.number(lang, tags[i].count)})")
-        b.close("li")
-    }
-    b.close("ul")
+    count_chips(mut b, lang, tags)
     b.to_str()
 }
 

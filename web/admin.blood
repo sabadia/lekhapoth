@@ -24,7 +24,7 @@ pub fn admit(mut db: bsqlite.Database, cookie: str, permission: str, now_ms: i64
 
 /// The permission a section of the admin needs.
 priv fn section_permission(section: str) -> str {
-    if section == "users" { "user.manage" } else if section == "roles" { "user.role.grant" } else { "" }
+    if section == "users" { "user.manage" } else if section == "roles" { "user.role.grant" } else if is_settings_section(section) { "settings.manage" } else { "" }
 }
 
 /// A page of the admin. `section` is one the router knows.
@@ -49,6 +49,8 @@ priv fn admin_page(mut db: bsqlite.Database, lang: lekhapoth.i18n.Lang, site: st
         admin_users_content(lang, actor, listed, held, lekhapoth.store.all_roles(mut db)?, q, number, more)
     } else if section == "roles" {
         admin_roles_content(lang, actor, lekhapoth.store.all_roles(mut db)?)
+    } else if is_settings_section(section) {
+        settings_content(lang, section, read_look(mut db)?, site, "")
     } else {
         admin_home_content(lang, actor)
     }
@@ -128,17 +130,26 @@ priv fn administer(mut app: App, sent: Submission) -> Answer needs { std.sys.Fs,
     let .Show { lang, page } = target else { return answer(plain(404, "not found"), tenant.id, .Unmatched) }
     let .Admin { section } = page else { return answer(plain(404, "not found"), tenant.id, .Unmatched) }
     if !same_origin(sent.origin, sent.host) { return answer(plain(403, "forbidden"), tenant.id, .Admin) }
-    if section != "users" && section != "roles" { return answer(plain(405, "method not allowed"), tenant.id, .Unmatched) }
+    if section != "users" && section != "roles" && !is_settings_section(section) { return answer(plain(405, "method not allowed"), tenant.id, .Unmatched) }
     let now_ms = std.sys.Clock.wall().ns / 1_000_000
     let admission = admit(mut app.registry.sites[site], sent.cookie, section_permission(section), now_ms)?
     let .Admitted { actor } = admission else { return answer(plain(404, "not found"), tenant.id, .Admin) }
+    let code = lekhapoth.i18n.Lang.code(lang)
+    if is_settings_section(section) {
+        if change_settings(mut app.registry.sites[site], section, sent.body, now_ms)? {
+            return answer(signed_back("/$code/admin/$section"), tenant.id, .Admin)
+        }
+        let name = lekhapoth.tenant.Registry.site_name(mut app.registry, tenant, site)?
+        let title = lekhapoth.i18n.tr(lang, .Admin)
+        let content = settings_content(lang, section, read_look(mut app.registry.sites[site])?, name, lekhapoth.i18n.tr(lang, .NotSaved))
+        return answer(shown(400, lang, name, "/admin/$section", title, content), tenant.id, .Admin)
+    }
     let done = if section == "users" {
         change_users(mut app.registry.sites[site], actor, sent.body, now_ms)?
     } else {
         let new_id = random_id()?
         change_roles(mut app.registry.sites[site], actor, sent.body, new_id)?
     }
-    let code = lekhapoth.i18n.Lang.code(lang)
     if !done {
         let name = lekhapoth.tenant.Registry.site_name(mut app.registry, tenant, site)?
         let title = lekhapoth.i18n.tr(lang, .Admin)
@@ -162,5 +173,5 @@ pub fn admin_submit(app: std.sync.Shared<std.sync.Mutex<App>>, sent: Submission)
         std.sys.Stdio.eprintln("admin change failed: internal error")
         return answer(plain(500, "internal error"), "", .Unmatched)
     }
-    answered.clone()
+    dressed_answer(app, sent, answered.clone())
 }

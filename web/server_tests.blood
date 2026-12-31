@@ -17,7 +17,8 @@ priv fn serving(dir: str) -> App needs { std.sys.Fs, std.sys.Random, std.sys.Std
     let registry = lekhapoth.tenant.Registry.open(dir)?
     let log = lekhapoth.observe.Log.new("$dir/logs", 1)
     let style = Asset { name: "style.css", content_type: "text/css; charset=utf-8", bytes: std.bytes.of_str("body{}") }
-    App.new(move registry, move log, [move style], move limiter)
+    let worker = Asset { name: "sw.js", content_type: "text/javascript; charset=utf-8", bytes: std.bytes.of_str("//") }
+    App.new(move registry, move log, [move style, move worker], move limiter)
 }
 
 test "each host is answered with its own tenant and an unknown host with nothing" {
