@@ -1,0 +1,5 @@
+Package {
+    name: "lekhapoth"
+    version: "0.1.0"
+    entry: "lekhapoth.main"
+}
