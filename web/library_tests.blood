@@ -1,0 +1,92 @@
+namespace lekhapoth.web
+
+priv fn shelf_page(app: std.sync.Shared<std.sync.Mutex<App>>, path: str, cookie: str) -> (u16, str) needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } {
+    std.sync.Shared.with_mutex(app, { mut a =>
+        let response = respond(mut a, "first.example", path, "", "", cookie).response
+        let text = try body_of(response)
+        (response.status, text.ok() ?? "")
+    })
+}
+
+priv fn member(app: std.sync.Shared<std.sync.Mutex<App>>, email: str) -> str needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } {
+    cookie_of(submit(app, form("first.example", "/en/signup", "name=R&email=$email&password=long+enough+password")).response)
+}
+
+test "a reader keeps lists and history, and nobody else sees or changes them" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("shelf")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let control = lekhapoth.tenant.open_control(dir.path())?
+        defer bsqlite.Database.close(move control)
+        lekhapoth.store.create_tenant(mut control, org("first", "First"), "first.example", 1)?
+        let db = lekhapoth.tenant.open_site(dir.path(), "first")?
+        defer bsqlite.Database.close(move db)
+        seed(mut db)?
+        let shared = std.sync.Shared.new_mutex<App>(serving(dir.path())?)
+        defer std.sync.Shared.release_mutex_with(move shared, { move a => App.close(move a) })
+        let session = member(shared, "one%40x.co")
+        let other = member(shared, "two%40x.co")
+
+        // Signed out: no buttons, no shelf, no writing.
+        assert !shelf_page(shared, "/en/read/one", "").1.contains("/en/library/save")
+        assert shelf_page(shared, "/en/library", "").0 == 302
+        let anonymous = submit(shared, form("first.example", "/en/library/save", "slug=one&list=favorites")).response
+        assert http.Response.header(anonymous, "location") == .Some("/en/signin")
+
+        assert shelf_page(shared, "/en/read/one", session).1.contains("+ Favourites")
+        let save = "slug=one&list=favorites&on=1&next=%2Fen%2Fread%2Fone"
+        assert submit(shared, form("first.example", "/en/library/save", save, session, "https://evil.example")).response.status == 403
+        let saved = submit(shared, form("first.example", "/en/library/save", save, session)).response
+        assert saved.status == 303
+        assert http.Response.header(saved, "location") == .Some("/en/read/one")
+        assert shelf_page(shared, "/en/read/one", session).1.contains("✓ Favourites")
+        assert shelf_page(shared, "/en/library/lists/favorites", session).1.contains("Title a")
+        // Reading it put it in the history.
+        assert shelf_page(shared, "/en/library", session).1.contains("Title a")
+        assert !shelf_page(shared, "/en/library", other).1.contains("Title a")
+        // A draft cannot be shelved by address.
+        assert submit(shared, form("first.example", "/en/library/save", "slug=hidden&list=favorites", session)).response.status == 404
+
+        assert submit(shared, form("first.example", "/en/library/create", "name=Night+reads", session)).response.status == 303
+        let added = submit(shared, form("first.example", "/en/library/save", "slug=two&list=night-reads", session)).response
+        assert added.status == 303
+        assert shelf_page(shared, "/en/library/lists/night-reads", session).1.contains("Title b")
+        assert shelf_page(shared, "/en/library/lists/night-reads", other).0 == 404
+        assert submit(shared, form("first.example", "/en/library/delete", "list=night-reads", other)).response.status == 303
+        assert shelf_page(shared, "/en/library/lists/night-reads", session).0 == 200
+        assert submit(shared, form("first.example", "/en/library/delete", "list=night-reads", session)).response.status == 303
+        assert shelf_page(shared, "/en/library/lists/night-reads", session).0 == 404
+
+        assert submit(shared, form("first.example", "/en/library/forget", "", session)).response.status == 303
+        assert !shelf_page(shared, "/en/library", session).1.contains("/en/read/one")
+    }
+}
+
+test "what a browser kept is merged once, and the order can be changed" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("shelf")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let control = lekhapoth.tenant.open_control(dir.path())?
+        defer bsqlite.Database.close(move control)
+        lekhapoth.store.create_tenant(mut control, org("first", "First"), "first.example", 1)?
+        let db = lekhapoth.tenant.open_site(dir.path(), "first")?
+        defer bsqlite.Database.close(move db)
+        seed(mut db)?
+        let shared = std.sync.Shared.new_mutex<App>(serving(dir.path())?)
+        defer std.sync.Shared.release_mutex_with(move shared, { move a => App.close(move a) })
+        let session = member(shared, "one%40x.co")
+
+        let kept = "favorites=one%2Ctwo%2Chidden%2Cgone&history=two%3A0.5%2Cgone%3A1%2Cbad"
+        assert submit(shared, form("first.example", "/en/library/import", kept, session)).response.status == 303
+        assert submit(shared, form("first.example", "/en/library/import", kept, session)).response.status == 303
+        let listed = shelf_page(shared, "/en/library/lists/favorites", session).1
+        assert listed.contains("Title a") && listed.contains("Title b") && !listed.contains("Draft title")
+        assert shelf_page(shared, "/en/library", session).1.contains("Title b")
+
+        assert submit(shared, form("first.example", "/en/library/up", "slug=two&list=favorites", session)).response.status == 303
+        let moved_up = shelf_page(shared, "/en/library/lists/favorites", session).1
+        let parts = moved_up.split("Title b")
+        assert parts.len() > 1 && !parts[0].contains("Title a")
+        assert submit(shared, form("first.example", "/en/library/nonsense", "", session)).response.status == 404
+    }
+}

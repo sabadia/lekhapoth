@@ -114,6 +114,11 @@ pub fn read_content(lang: lekhapoth.i18n.Lang, item: lekhapoth.store.Item, serie
     b.raw_trusted(rendered(item.body, item.body_format))
     b.close("div")
     b.close("article")
+    // Shown by the script, so without one there is no dead button.
+    b.open("p", [])
+    b.element("button", [("type", "button"), ("class", "button"), ("id", "save-offline"), ("hidden", "hidden"), ("data-save", t(lang, .SaveOffline)), ("data-remove", t(lang, .RemoveOffline))], t(lang, .SaveOffline))
+    b.close("p")
+    b.raw_trusted("<script src=\"/assets/offline.js?v=${lekhapoth.VERSION}\" defer></script>")
 
     // An unlisted chapter is in no reading order, so it has no neighbours.
     let at: Option<u64> = .None
@@ -244,6 +249,7 @@ pub fn account_content(lang: lekhapoth.i18n.Lang, name: str, email: str, problem
     b.element("h1", [], t(lang, .Account))
     b.element("p", [], name)
     b.element("p", [("class", "meta")], email)
+    anchor(mut b, "${base(lang)}/library", "button", t(lang, .Library))
     b.open("form", [("method", "post"), ("action", "${base(lang)}/signout")])
     b.element("button", [("class", "button"), ("type", "submit")], t(lang, .SignOut))
     b.close("form")

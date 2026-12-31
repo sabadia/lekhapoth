@@ -27,7 +27,33 @@ If `cloudflared` runs on the host, keep the default and point the tunnel at `htt
 
 Every 15 minutes `update.sh` looks for a new release. It checks the archive's SHA-256, stops the server, copies every database with `VACUUM INTO` to `~/lekhapoth/backups/`, switches, and asks each tenant for `/healthz`. If a tenant that answered before does not, it restores the previous version and databases and marks the release with `failed-vX.Y.Z`; delete that file to try it again. The site is down for a few seconds during an update.
 
-The backups are on the same disk as the data. Copy them elsewhere to survive the disk.
+These copies are taken around an update; the daily backup is separate.
+
+## Backups
+
+Once a day `backup.sh` copies every database while the server runs, runs
+`PRAGMA integrity_check` on each copy and packs them into
+`~/lekhapoth/nightly/<time>.tar.gz`. The newest 7 are kept
+(`LEKHAPOTH_BACKUP_KEEP`). Run it by hand with `~/lekhapoth/backup.sh`; a
+failure shows in `systemctl --user status lekhapoth-backup`.
+
+Those archives are on the same disk as the data. To copy them elsewhere,
+install `rclone`, configure a remote yourself (`rclone config`) and add
+`LEKHAPOTH_BACKUP_REMOTE=name:bucket/folder` to `~/lekhapoth/env`. Archives go
+to `folder/db`, uploaded media to `folder/media`. The script deletes nothing on
+the remote; set a lifecycle rule there. The databases hold addresses and
+password hashes, so use an `rclone crypt` remote.
+
+To restore:
+
+```sh
+~/lekhapoth/restore.sh ~/lekhapoth/nightly/<time>.tar.gz
+```
+
+Every database in the archive is checked before the server is stopped. The
+files being replaced are moved to `~/lekhapoth/replaced/<time>/`; delete them
+when you are satisfied. A tenant added after the backup keeps its files but is
+no longer listed, because `control.db` goes back too.
 
 ## Sign-in
 
@@ -44,3 +70,21 @@ tidying of expired sessions, email links and old jobs. `lekhapoth-worker.service
 starts and stops with `lekhapoth.service`. An installation made before the
 worker existed needs `sh deploy/install.sh` once more, then
 `systemctl --user restart lekhapoth.service`. Its log is `data/logs/worker.log`.
+
+## Offline reading
+
+A chapter has a "Save for offline" button. It keeps a copy of the chapter text
+only, up to 5 chapters, on the reader's device; the service worker stores no
+page the server sends. Browsers allow this only over HTTPS.
+
+## Admin
+
+Register on the tenant's own site, then on the server:
+
+```sh
+~/lekhapoth/current/lekhapoth user owner ~/lekhapoth/data ID you@example.org
+```
+
+The admin is at `/bn/admin` and `/en/admin`. An owner can give others a role
+below their own; a role never carries a permission its maker lacks, and the
+owner role can only be given from the command line.

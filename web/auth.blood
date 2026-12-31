@@ -173,6 +173,10 @@ priv fn broken() -> Answer needs { std.sys.Stdio } {
 
 /// The answer to a posted form.
 pub fn submit(app: std.sync.Shared<std.sync.Mutex<App>>, sent: Submission) -> Answer needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } {
+    if library_action(sent.path) is .Some(asked) {
+        let (lang, action) = asked
+        return std.sync.Shared.with_mutex(app, { mut a => library_answer(mut a, sent, lang, action) })
+    }
     let looked: Option<Found> = std.sync.Shared.with_mutex(app, { mut a =>
         let found: Option<Found> = try look_up(mut a, sent)
         found

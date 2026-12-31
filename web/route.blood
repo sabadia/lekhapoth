@@ -17,6 +17,11 @@ pub enum Page {
     Account,
     /// Only ever posted to, from the account page.
     DeleteAccount,
+    /// The tenant admin; `section` is empty for its front page.
+    Admin { section: str },
+    Library,
+    /// One of the reader's lists.
+    ReadingList { slug: str },
     /// `about`, `terms` or `privacy`, written by the tenant.
     Text { name: str },
 }
@@ -61,10 +66,21 @@ priv fn page_of(parts: Vec<str>) -> Option<Page> {
         if first == "signout" { return .Some(.SignOut) }
         if first == "account" { return .Some(.Account) }
         if first == "delete-account" { return .Some(.DeleteAccount) }
+        if first == "admin" { return .Some(.Admin { section: "" }) }
+        if first == "library" { return .Some(.Library) }
         if first == "about" || first == "terms" || first == "privacy" { return .Some(.Text { name: first }) }
         return .None
     }
+    if parts.len() == 3 && first == "library" && parts[1] == "lists" {
+        let .Some(name) = decoded(parts[2]) else { return .None }
+        return .Some(.ReadingList { slug: name })
+    }
     if parts.len() != 2 { return .None }
+    if first == "admin" {
+        let section = parts[1].clone()
+        if section == "users" || section == "roles" { return .Some(.Admin { section }) }
+        return .None
+    }
     let .Some(name) = decoded(parts[1]) else { return .None }
     if first == "series" { return .Some(.Series { slug: name }) }
     if first == "read" { return .Some(.Read { slug: name }) }
@@ -79,6 +95,8 @@ pub fn parse_path(path: str) -> Target {
     if path == "/robots.txt" { return .Robots }
     if path == "/sitemap.xml" { return .Sitemap }
     if path == "/rss.xml" { return .Feed }
+    // The service worker must sit at the root to cover the pages.
+    if path == "/sw.js" { return .Asset { name: "sw.js" } }
     let split = path.split("/")
     if split.len() < 2 || !split[0].is_empty() { return .Missing { lang: .None } }
     if split.len() == 3 && split[1] == "assets" { return .Asset { name: split[2].clone() } }
