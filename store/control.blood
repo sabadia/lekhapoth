@@ -139,6 +139,14 @@ pub fn create_tenant(mut db: bsqlite.Database, tenant: Tenant, hostname: str, no
     fail .Rejected
 }
 
+/// The rating of a tenant, or `None` when there is no such tenant.
+pub fn tenant_rating(mut db: bsqlite.Database, id: str) -> Option<lekhapoth.domain.Rating> needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let params: Vec<bsqlite.OwnedVal> = [text(id)]
+    let rows = bsqlite.Database.query_params(mut db, "SELECT rating FROM tenants WHERE id = ?", params.view_of())?
+    if rows.is_empty() { return .None }
+    .Some(stored_rating(column(rows, 0, 0)?))
+}
+
 /// Every tenant id, in a stable order.
 pub fn tenant_ids(mut db: bsqlite.Database) -> Vec<str> needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
     let rows = bsqlite.Database.query(mut db, "SELECT id FROM tenants ORDER BY id")?

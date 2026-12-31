@@ -11,7 +11,7 @@ pub fn reply(command: str) -> Option<str> {
     }
 }
 
-const USAGE: str = "usage: lekhapoth version\n       lekhapoth serve DATA_DIR [PORT]\n       lekhapoth tenant add DATA_DIR ID adult|general HOSTNAME NAME [bn|en]\n"
+const USAGE: str = "usage: lekhapoth version\n       lekhapoth serve DATA_DIR [PORT]\n       lekhapoth import-pg DATA_DIR TENANT_ID DUMP.jsonl\n       lekhapoth tenant add DATA_DIR ID adult|general HOSTNAME NAME [bn|en]\n"
 
 const DEFAULT_PORT: u16 = 8080
 
@@ -59,6 +59,35 @@ fn run_tenant_add(data_dir: str, tenant: lekhapoth.store.Tenant, hostname: str) 
     }
 }
 
+fn run_import(data_dir: str, id: str, dump: str) -> u8 needs { std.sys.Host } {
+    try {
+        let control = lekhapoth.tenant.open_control(data_dir)?
+        defer bsqlite.Database.close(move control)
+        let .Some(rating) = lekhapoth.store.tenant_rating(mut control, id)? else {
+            std.sys.Stdio.eprintln("import-pg: there is no such tenant")
+            return 1
+        }
+        let site = lekhapoth.tenant.open_site(data_dir, id)?
+        defer bsqlite.Database.close(move site)
+        let lines = std.sys.Fs.read_text(dump)?
+        let report = lekhapoth.store.import_dump(mut site, rating, lines)?
+        let out = ""
+        report.tables.for_each({ table, rows => out.push("$table $rows\n") })
+        out.push("items with raw HTML: ${report.raw_html_items}\n")
+        std.sys.Stdio.write_out(out)?
+        0
+    } catch {
+        lekhapoth.store.ImportRefused { line, reason } => {
+            std.sys.Stdio.eprintln("import-pg: nothing was imported; line $line: $reason")
+            1
+        }
+        _ => {
+            std.sys.Stdio.eprintln("import-pg: nothing was imported; a file or database could not be read or written")
+            1
+        }
+    }
+}
+
 pub fn main() -> u8 fails { std.sys.IoError } {
     provide { std.sys.Host } {
         let args = std.os.args()
@@ -71,6 +100,7 @@ pub fn main() -> u8 fails { std.sys.IoError } {
             let port = if args.len() == 3 { parse_port(args[2]) } else { Option<u16>.Some(DEFAULT_PORT) }
             if port is .Some(p) { return run_serve(args[1], p) }
         }
+        if command == "import-pg" && args.len() == 4 { return run_import(args[1], args[2], args[3]) }
         if command == "tenant" && (args.len() == 7 || args.len() == 8) && args[1] == "add" {
             let language = if args.len() == 8 { args[7].clone() } else { "bn" }
             if lekhapoth.domain.parse_rating(args[4]) is .Some(rating) {

@@ -1,0 +1,74 @@
+namespace lekhapoth.store
+
+priv fn dump_collection(rating: str) -> str {
+    "{\"t\":\"collections\",\"r\":{\"id\":\"c1\",\"kind\":\"text\",\"name\":\"নমুনা\",\"slug\":\"nomuna\",\"description\":null,\"cover_image_url\":null,\"cover_asset_id\":null,\"status\":\"active\",\"visibility\":\"public\",\"content_rating\":\"$rating\",\"language\":\"bn\",\"created_by\":\"u1\",\"created_at\":1,\"updated_at\":1,\"deleted_at\":null}}"
+}
+
+priv fn dump_user() -> str {
+    "{\"t\":\"users\",\"r\":{\"id\":\"u1\",\"email\":\"reader@example.com\",\"email_verified_at\":null,\"password_hash\":null,\"handle\":null,\"display_name\":\"Reader\",\"avatar_asset_id\":null,\"bio\":null,\"status\":\"active\",\"locale\":\"bn\",\"timezone\":\"UTC\",\"preferences\":{\"theme\":\"dark\"},\"must_change_password\":false,\"must_change_username\":true,\"last_login_at\":null,\"created_at\":1,\"updated_at\":1,\"deleted_at\":null}}"
+}
+
+priv fn dump_item(shelf_id: str, body: str) -> str {
+    let hash = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(body).view_of()))
+    let quoted = std.json.encode(body.clone())
+    "{\"t\":\"content_items\",\"r\":{\"id\":\"i1\",\"kind\":\"text\",\"collection_id\":\"$shelf_id\",\"title\":\"পর্ব ১\",\"slug\":\"porbo-1\",\"sequence_number\":1,\"order_index\":1,\"synopsis\":\"\",\"body\":$quoted,\"body_format\":\"markdown\",\"word_count\":2,\"duration_seconds\":null,\"page_count\":null,\"primary_asset_id\":null,\"attributes\":{},\"status\":\"published\",\"visibility\":\"public\",\"content_rating\":\"safe\",\"language\":\"bn\",\"source_path\":null,\"content_sha256\":null,\"created_by\":null,\"published_at\":1,\"created_at\":1,\"updated_at\":1,\"deleted_at\":null,\"tags\":[\"নদী\",\"বৃষ্টি\"]},\"body_sha256\":\"$hash\"}"
+}
+
+priv fn dump_refusal(tenant: lekhapoth.domain.Rating, dump: str) -> str needs { std.sys.Host } fails { bsqlite.Error, std.os.Errno, std.sys.IoError, SchemaTooNew } {
+    let dir = std.r#test.TempDir.with_prefix("import")?
+    defer std.r#test.TempDir.close_quiet(move dir)
+    let db = open("${dir.path()}/site.db")?
+    defer bsqlite.Database.close(move db)
+    migrate(mut db, site_migrations().view_of())?
+    let outcome = ""
+    try {
+        let _ = import_dump(mut db, tenant, dump)?
+        outcome.push("imported")
+    } catch {
+        ImportRefused { line, reason } => outcome.push("$line: $reason")
+        _ => ?
+    }
+    // A refused import leaves nothing behind.
+    if outcome != "imported" {
+        assert bsqlite.Database.query(mut db, "SELECT 1 FROM users UNION ALL SELECT 1 FROM collections UNION ALL SELECT 1 FROM content_items")?.is_empty()
+    }
+    outcome
+}
+
+test "a dump is imported whole, in any order, and counted" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("import")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let db = open("${dir.path()}/site.db")?
+        defer bsqlite.Database.close(move db)
+        migrate(mut db, site_migrations().view_of())?
+        // The item comes before its collection and the collection before its author.
+        let dump = "${dump_item("c1", "প্রথম <b>লাইন</b>\n'quote' \"double\" \\ end")}\n${dump_collection("safe")}\n${dump_user()}\n"
+        let report = import_dump(mut db, .General, dump)?
+        assert report.tables.lookup("content_items") == .Some(1) && report.tables.lookup("users") == .Some(1)
+        assert report.raw_html_items == 1
+        let item = readable_item(mut db, "porbo-1", 100)?
+        assert item.is_some()
+        let tags = bsqlite.Database.query(mut db, "SELECT tag FROM item_tags ORDER BY position")?
+        assert tags.len() == 2 && column(tags, 0, 0)? == "নদী"
+        let user = bsqlite.Database.query(mut db, "SELECT preferences, must_change_username FROM users")?
+        assert column(user, 0, 0)? == "{\"theme\":\"dark\"}" && number(user, 0, 1) == 1
+
+        let again: Option<ImportReport> = try import_dump(mut db, .General, dump_user())
+        assert again.is_none()
+    }
+}
+
+test "a bad dump changes nothing and says which line" {
+    provide { std.sys.Host } {
+        let good = "${dump_user()}\n${dump_collection("safe")}"
+        assert dump_refusal(.General, good)? == "imported"
+        assert dump_refusal(.General, "$good\n{\"t\":\"llm_settings\",\"r\":{}}")? == "3: unknown table"
+        assert dump_refusal(.General, "${dump_user()}\n${dump_collection("adult")}")? == "2: adult content in a general tenant"
+        assert dump_refusal(.Adult, "${dump_user()}\n${dump_collection("adult")}")? == "imported"
+        assert dump_refusal(.General, "$good\nnot json")? == "3: the row could not be stored"
+        assert dump_refusal(.General, "$good\n${dump_item("missing", "x")}")? == "0: a row refers to another that is not in the dump"
+        let tampered = dump_item("c1", "অ").replace("\"body_sha256\":\"", "\"body_sha256\":\"0")
+        assert dump_refusal(.General, "$good\n$tampered")? == "3: the stored body differs from the source"
+    }
+}

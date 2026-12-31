@@ -1,0 +1,108 @@
+namespace lekhapoth.store
+
+// Loads the JSON lines that `scripts/migrate/export_pg.sql` writes. The column
+// lists here and there are the same; only these names ever reach the SQL text.
+
+/// The columns of an importable table, or `None` for any other name.
+priv fn import_columns(table: str) -> Option<str> {
+    match table {
+        "users" => .Some("id, email, email_verified_at, password_hash, handle, display_name, avatar_asset_id, bio, status, locale, timezone, preferences, must_change_password, must_change_username, last_login_at, created_at, updated_at, deleted_at")
+        "roles" => .Some("id, name, rank, description, is_system")
+        "role_permissions" => .Some("role_id, permission")
+        "user_roles" => .Some("user_id, role_id, granted_at, granted_by")
+        "api_keys" => .Some("id, user_id, name, public_id, secret_hash, scopes, expires_at, revoked_at, revoked_reason, last_used_at, unlimited_rate_limit, created_at")
+        "collections" => .Some("id, kind, name, slug, description, cover_image_url, cover_asset_id, status, visibility, content_rating, language, created_by, created_at, updated_at, deleted_at")
+        "content_items" => .Some("id, kind, collection_id, title, slug, sequence_number, order_index, synopsis, body, body_format, word_count, duration_seconds, page_count, primary_asset_id, attributes, status, visibility, content_rating, language, source_path, content_sha256, created_by, published_at, created_at, updated_at, deleted_at")
+        "tag_aliases" => .Some("alias, target, created_at")
+        "tag_metadata" => .Some("tag, description, created_at, updated_at")
+        "slug_aliases" => .Some("kind, alias, target_id, created_at")
+        "content_revisions" => .Some("id, content_item_id, title, body, synopsis, tags, word_count, change_summary, revised_at")
+        "media_assets" => .Some("id, item_id, parent_asset_id, role, variant_label, storage_key, visibility, mime_type, byte_size, checksum_sha256, width, height, duration_ms, page_count, status, process_error, upload_expires_at, created_by, created_at, updated_at, deleted_at")
+        "user_collections" => .Some("id, user_id, system_kind, name, slug, description, visibility, item_count, created_at, updated_at")
+        "user_collection_items" => .Some("collection_id, item_id, position, note, added_at")
+        "user_history" => .Some("user_id, item_id, progress, position_seconds, view_count, completed_at, first_viewed_at, last_viewed_at")
+        "reactions" => .Some("user_id, item_id, vote, rating, created_at, updated_at")
+        "follows" => .Some("id, user_id, target_type, target_id, target_value, created_at")
+        "item_stats" => .Some("item_id, like_count, dislike_count, favorite_count, rating_sum, rating_count, view_count, archived_view_count, updated_at")
+        "content_view_daily" => .Some("content_item_id, view_date, view_count, complete_count")
+        "traffic_daily" => .Some("day, dimension, value, count")
+        "reports" => .Some("id, reporter_id, target_type, target_id, reason, details, status, resolution_note, resolved_by, resolved_at, created_at, updated_at")
+        "audit_log" => .Some("id, actor, action, resource_type, resource_id, old_values, new_values, created_at")
+        _ => .None
+    }
+}
+
+/// Why an import was refused. A reason is one of a few fixed sentences and never
+/// carries anything from the row.
+pub struct ImportRefused {
+    /// The line of the dump, or 0 when it is about the dump as a whole.
+    pub line: u64,
+    pub reason: str,
+}
+
+pub struct ImportReport {
+    /// Rows per table, in the order the tables first appear.
+    pub tables: std.Map<str, u64>,
+    /// Markdown items that contain raw HTML, which the new site shows as text.
+    pub raw_html_items: u64,
+}
+
+priv fn refused(line: u64, reason: str) -> ImportRefused { ImportRefused { line, reason: reason.clone() } }
+
+priv fn looks_like_html(body: str) -> bool {
+    for i in 1..body.len() {
+        if body.byte(i - 1) != '<' { continue }
+        let next = body.byte(i)
+        if next == '/' || next == '!' || (next >= 'a' && next <= 'z') || (next >= 'A' && next <= 'Z') { return true }
+    }
+    false
+}
+
+/// Imports a whole dump into an empty tenant database, all or nothing.
+pub fn import_dump(mut db: bsqlite.Database, tenant: lekhapoth.domain.Rating, dump: str) -> ImportReport needs { std.sys.Fs } fails { bsqlite.Error, ImportRefused } {
+    let used = bsqlite.Database.query(mut db, "SELECT 1 FROM users UNION ALL SELECT 1 FROM roles UNION ALL SELECT 1 FROM collections LIMIT 1")?
+    if !used.is_empty() { fail refused(0, "the tenant database is not empty") }
+    let _ = bsqlite.Database.exec(mut db, "BEGIN IMMEDIATE; PRAGMA defer_foreign_keys = ON")?
+    errdefer {
+        let _: Option<bsqlite.Outcome> = try bsqlite.Database.exec(mut db, "ROLLBACK")
+    }
+    let report = ImportReport { tables: std.Map.new<str, u64>(), raw_html_items: 0 }
+    let number_of_line: u64 = 0
+    for line in dump.lines() {
+        number_of_line += 1
+        if line.is_empty() { continue }
+        import_line(mut db, tenant, line, number_of_line, mut report) catch {
+            ImportRefused { line: at, reason } => fail refused(at, reason)
+            _ => fail refused(number_of_line, "the row could not be stored")
+        }
+    }
+    let committed: Option<bsqlite.Outcome> = try bsqlite.Database.exec(mut db, "COMMIT")
+    if committed.is_none() { fail refused(0, "a row refers to another that is not in the dump") }
+    report
+}
+
+priv fn import_line(mut db: bsqlite.Database, tenant: lekhapoth.domain.Rating, line: str, at: u64, mut report: ImportReport) needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed, ImportRefused } {
+    let params: Vec<bsqlite.OwnedVal> = [text(line)]
+    let head = bsqlite.Database.query_params(mut db, "SELECT json_extract(?1, '$$.t'), json_extract(?1, '$$.r.id'), json_extract(?1, '$$.r.content_rating'), json_extract(?1, '$$.body_sha256')", params.view_of())?
+    let table = column(head, 0, 0)?
+    let .Some(columns) = import_columns(table) else { fail refused(at, "unknown table") }
+    if column(head, 0, 2)? == "adult" && tenant == .General { fail refused(at, "adult content in a general tenant") }
+
+    let values: Vec<str> = []
+    for name in columns.split(", ") { values.push("json_extract(?1, '$$.r.$name')") }
+    let selected = std.text.join(values, ", ")
+    let _ = bsqlite.Database.exec_params(mut db, "INSERT INTO $table ($columns) SELECT $selected", params.view_of())?
+
+    if table == "content_items" {
+        let _ = bsqlite.Database.exec_params(mut db, "INSERT OR IGNORE INTO item_tags (item_id, tag, position) SELECT json_extract(?1, '$$.r.id'), value, key FROM json_each(?1, '$$.r.tags')", params.view_of())?
+        let id: Vec<bsqlite.OwnedVal> = [text(column(head, 0, 1)?)]
+        let stored = bsqlite.Database.query_params(mut db, "SELECT body, body_format FROM content_items WHERE id = ?", id.view_of())?
+        let body = column(stored, 0, 0)?
+        if std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(body).view_of())) != column(head, 0, 3)? {
+            fail refused(at, "the stored body differs from the source")
+        }
+        if column(stored, 0, 1)? == "markdown" && looks_like_html(body) { report.raw_html_items += 1 }
+    }
+    let seen = report.tables.lookup(table) ?? 0
+    report.tables.insert(table.clone(), seen + 1)
+}
