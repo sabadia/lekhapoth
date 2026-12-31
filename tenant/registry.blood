@@ -1,0 +1,93 @@
+namespace lekhapoth.tenant
+
+/// The open databases of one deployment. A tenant's database is reached only
+/// through the position `resolve` returns for its hostname.
+pub linear struct Registry {
+    priv data_dir: str,
+    priv control: bsqlite.Database,
+    priv ids: Vec<str>,
+    priv sites: Vec<bsqlite.Database>,
+}
+
+pub enum Resolution {
+    Unknown,
+    Suspended,
+    /// The tenant exists but its database could not be opened or migrated.
+    Unavailable,
+    Active { tenant: lekhapoth.store.Tenant, site: u64 },
+}
+
+pub fn control_path(data_dir: str) -> str { "$data_dir/control.db" }
+
+pub fn site_dir(data_dir: str, id: str) -> str { "$data_dir/tenants/$id" }
+
+/// Opens or creates `control.db` under `data_dir` and brings it up to date.
+pub fn open_control(data_dir: str) -> bsqlite.Database needs { std.sys.Fs, std.sys.Random } fails { bsqlite.Error, std.os.Errno, std.sys.IoError, lekhapoth.store.SchemaTooNew } {
+    std.sys.Fs.make_dir_all(data_dir)?
+    let db = lekhapoth.store.open(control_path(data_dir))?
+    errdefer bsqlite.Database.close(move db)
+    lekhapoth.store.migrate(mut db, lekhapoth.store.control_migrations().view_of())?
+    db
+}
+
+fn open_site(data_dir: str, id: str) -> bsqlite.Database needs { std.sys.Fs, std.sys.Random } fails { bsqlite.Error, std.os.Errno, std.sys.IoError, lekhapoth.store.SchemaTooNew } {
+    let dir = site_dir(data_dir, id)
+    std.sys.Fs.make_dir_all(dir)?
+    let db = lekhapoth.store.open("$dir/site.db")?
+    errdefer bsqlite.Database.close(move db)
+    lekhapoth.store.migrate(mut db, lekhapoth.store.site_migrations().view_of())?
+    db
+}
+
+/// Opens the control database and every tenant's. A tenant that fails is
+/// reported and served as unavailable; the others are unaffected.
+pub fn Registry.open(data_dir: str) -> Registry needs { std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { bsqlite.Error, std.os.Errno, std.sys.IoError, std.Malformed, lekhapoth.store.SchemaTooNew } {
+    let registry = Registry { data_dir: data_dir.clone(), control: open_control(data_dir)?, ids: [], sites: Vec.new_linear<bsqlite.Database>() }
+    errdefer Registry.close(move registry)
+    for id in lekhapoth.store.tenant_ids(mut registry.control)? {
+        let _ = Registry.site_of(mut registry, id)
+    }
+    registry
+}
+
+/// The position of a tenant's database, opening it on first use so a tenant
+/// added while the server runs is served without a restart.
+priv fn Registry.site_of(mut r: Registry, id: str) -> Option<u64> needs { std.sys.Fs, std.sys.Random, std.sys.Stdio } {
+    for i in 0..r.ids.len() {
+        if r.ids[i] == id { return .Some(i) }
+    }
+    // The id names a directory: never open one that is not a plain slug.
+    if !lekhapoth.domain.is_tenant_id(id) { return .None }
+    let opened: Option<bsqlite.Database> = try open_site(r.data_dir, id)
+    match move opened {
+        .Some(db) => {
+            r.sites.push_linear(move db)
+            r.ids.push(id.clone())
+            .Some(r.ids.len() - 1)
+        }
+        .None => {
+            std.sys.Stdio.eprintln("tenant $id: database could not be opened")
+            .None
+        }
+    }
+}
+
+/// What a `Host` header names.
+pub fn Registry.resolve(mut r: Registry, host: str) -> Resolution needs { std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { bsqlite.Error, std.Malformed } {
+    let .Some(tenant) = lekhapoth.store.tenant_by_host(mut r.control, host)? else { return .Unknown }
+    if tenant.suspended { return .Suspended }
+    let .Some(site) = Registry.site_of(mut r, tenant.id) else { return .Unavailable }
+    .Active { tenant, site }
+}
+
+/// The name a tenant shows: its `site_name` setting, else its registered name.
+pub fn Registry.site_name(mut r: Registry, tenant: lekhapoth.store.Tenant, site: u64) -> str needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed, std.json.Bad } {
+    let .Some(json) = lekhapoth.store.setting(mut r.sites[site], "site_name")? else { return tenant.name.clone() }
+    std.json.decode<str>(json)?
+}
+
+pub fn Registry.close(move r: Registry) needs { std.sys.Fs } {
+    let Registry { control, sites, .. } = r
+    bsqlite.Database.close(move control)
+    std.Vec.drain_with(move sites, { move db => bsqlite.Database.close(move db) })
+}

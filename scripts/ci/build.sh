@@ -9,5 +9,6 @@ trap 'rm -rf "$out"' EXIT
 export BLOOD_CPU=generic # the server's CPU may be older than the runner's
 blood build lekhapoth.main -o "$out/lekhapoth"
 "$out/lekhapoth" version
+sh "$(dirname "$0")/smoke.sh" "$out/lekhapoth"
 tar -czf "lekhapoth-linux-$arch.tar.gz" -C "$out" lekhapoth
 sha256sum "lekhapoth-linux-$arch.tar.gz" >"SHA256SUMS-$arch.txt"

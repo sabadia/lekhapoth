@@ -1,0 +1,33 @@
+#!/bin/sh
+# Starts the built binary with two synthetic tenants and checks that each
+# hostname gets its own and an unknown one gets nothing.
+# usage: smoke.sh <binary> [port]
+set -eu
+bin=$1
+port=${2:-8099}
+data=$(mktemp -d)
+pid=
+trap '[ -z "$pid" ] || kill "$pid" 2>/dev/null || true; rm -rf "$data"' EXIT
+
+"$bin" tenant add "$data" one adult one.localhost "One"
+"$bin" tenant add "$data" two general two.localhost "Two" en
+"$bin" serve "$data" "$port" &
+pid=$!
+
+get() { curl -s --max-time 5 -H "Host: $1" "http://127.0.0.1:$port$2"; }
+code() { curl -s --max-time 5 -o /dev/null -w '%{http_code}' -H "Host: $1" "http://127.0.0.1:$port$2"; }
+fail() { echo "smoke: $1" >&2; exit 1; }
+
+i=0
+until [ "$(code one.localhost /healthz)" = 200 ]; do
+	i=$((i + 1))
+	[ "$i" -lt 50 ] || fail "the server did not come up"
+	kill -0 "$pid" 2>/dev/null || fail "the server exited"
+	sleep 0.2
+done
+
+[ "$(get one.localhost /healthz)" = "ok one" ] || fail "one.localhost is not tenant one"
+[ "$(get two.localhost /healthz)" = "ok two" ] || fail "two.localhost is not tenant two"
+case $(get one.localhost /) in *Two*) fail "tenant one shows tenant two" ;; *One*) ;; *) fail "tenant one has no name" ;; esac
+[ "$(code other.localhost /)" = 404 ] || fail "an unknown host was answered"
+echo "smoke: ok"
