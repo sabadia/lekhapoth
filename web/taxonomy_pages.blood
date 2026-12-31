@@ -1,0 +1,173 @@
+namespace lekhapoth.web
+
+priv fn series_form(mut b: html.Buffer, lang: lekhapoth.i18n.Lang, action: str, series: lekhapoth.store.Collection, completed: bool, adult_allowed: bool) {
+    b.open("form", [("class", "account editor"), ("method", "post"), ("action", action.clone())])
+    if !series.id.is_empty() { hidden_field(mut b, "id", series.id) }
+    b.open("label", [])
+    b.text(t(lang, .SeriesName))
+    b.void_element("input", [("type", "text"), ("name", "name"), ("value", series.name.clone()), ("maxlength", "100"), ("required", "required")])
+    b.close("label")
+    b.open("label", [])
+    b.text(t(lang, .Description))
+    b.element("textarea", [("name", "description"), ("rows", "3"), ("maxlength", "350")], "\n${series.description}")
+    b.close("label")
+    b.open("label", [])
+    b.text(t(lang, .Visibility))
+    let seen: Vec<Pick> = [pick(lang, "public", .Public), pick(lang, "unlisted", .Unlisted), pick(lang, "private", .Private)]
+    select_field(mut b, "visibility", t(lang, .Visibility), seen, series.visibility)
+    b.close("label")
+    b.open("label", [])
+    b.text(t(lang, .LanguageField))
+    let languages: Vec<Pick> = [Pick { value: "bn", label: lekhapoth.i18n.Lang.name(.Bn) }, Pick { value: "en", label: lekhapoth.i18n.Lang.name(.En) }]
+    select_field(mut b, "language", t(lang, .LanguageField), languages, series.language)
+    b.close("label")
+    b.open("label", [("class", "tick")])
+    tick(mut b, "completed", completed)
+    b.text(t(lang, .Completed))
+    b.close("label")
+    if adult_allowed || series.adult {
+        b.open("label", [("class", "tick")])
+        tick(mut b, "adult", series.adult)
+        b.text(t(lang, .AdultContent))
+        b.close("label")
+    }
+    button(mut b, "save", "button primary", t(lang, .Save))
+    b.close("form")
+}
+
+priv fn tick(mut b: html.Buffer, name: str, on: bool) {
+    if on {
+        b.void_element("input", [("type", "checkbox"), ("name", name.clone()), ("checked", "checked")])
+    } else {
+        b.void_element("input", [("type", "checkbox"), ("name", name.clone())])
+    }
+}
+
+priv fn back_to(mut b: html.Buffer, lang: lekhapoth.i18n.Lang, path: str, label: str) {
+    b.open("p", [("class", "meta")])
+    anchor(mut b, "${base(lang)}$path", "", label)
+    b.close("p")
+}
+
+/// Every series, and the form for a new one.
+pub fn series_admin_content(lang: lekhapoth.i18n.Lang, rows: Vec<lekhapoth.store.SeriesRow>, create: bool, update: bool, adult_allowed: bool, problem: str) -> str {
+    let b = html.Buffer.new()
+    back_to(mut b, lang, "/admin", t(lang, .Admin))
+    b.element("h1", [], t(lang, .Series))
+    if !problem.is_empty() { b.element("p", [("class", "problem"), ("role", "alert")], problem) }
+    if rows.is_empty() { b.element("p", [("class", "meta")], t(lang, .NothingHere)) }
+    b.open("ul", [("class", "rows")])
+    for row in rows {
+        b.open("li", [])
+        b.open("div", [])
+        if update {
+            anchor(mut b, "${base(lang)}/admin/collection?id=${encoded(row.series.id)}", "", row.series.name)
+        } else {
+            b.element("span", [], row.series.name)
+        }
+        let state = t(lang, if row.completed { .Completed } else { .Ongoing })
+        b.element("p", [("class", "meta")], "${lekhapoth.i18n.number(lang, row.items)} ${t(lang, .Parts)} · $state · /series/${row.series.slug}")
+        b.close("div")
+        b.close("li")
+    }
+    b.close("ul")
+    if create {
+        b.element("h2", [], t(lang, .NewSeries))
+        let empty = lekhapoth.store.Collection { id: "", name: "", slug: "", description: "", visibility: "public", adult: adult_allowed, language: lekhapoth.i18n.Lang.code(lang) }
+        series_form(mut b, lang, "${base(lang)}/admin/collections", empty, false, adult_allowed)
+    }
+    b.to_str()
+}
+
+pub fn series_edit_content(lang: lekhapoth.i18n.Lang, row: lekhapoth.store.SeriesRow, update: bool, delete: bool, adult_allowed: bool, problem: str) -> str {
+    let b = html.Buffer.new()
+    back_to(mut b, lang, "/admin/collections", t(lang, .Series))
+    b.element("h1", [], row.series.name)
+    if !problem.is_empty() { b.element("p", [("class", "problem"), ("role", "alert")], problem) }
+    b.open("p", [])
+    anchor(mut b, "${base(lang)}/admin/content?collection=${encoded(row.series.id)}", "button", "${lekhapoth.i18n.number(lang, row.items)} ${t(lang, .Parts)}")
+    b.close("p")
+    let action = "${base(lang)}/admin/collection"
+    if update { series_form(mut b, lang, action, row.series, row.completed, adult_allowed) }
+    // Only an empty series can go; its parts are moved or taken down first.
+    if delete && row.items == 0 {
+        b.open("form", [("class", "actions"), ("method", "post"), ("action", action.clone())])
+        hidden_field(mut b, "id", row.series.id)
+        button(mut b, "delete", "button", t(lang, .Remove))
+        b.close("form")
+    }
+    b.to_str()
+}
+
+/// Every tag, to describe one or merge several into one.
+pub fn tags_admin_content(lang: lekhapoth.i18n.Lang, tags: Vec<lekhapoth.store.TagRow>, chosen: str, description: str) -> str {
+    let b = html.Buffer.new()
+    back_to(mut b, lang, "/admin", t(lang, .Admin))
+    b.element("h1", [], t(lang, .Tags))
+    let action = "${base(lang)}/admin/tags"
+    if !chosen.is_empty() {
+        b.open("form", [("class", "account editor"), ("method", "post"), ("action", action.clone())])
+        hidden_field(mut b, "tag", chosen)
+        b.open("label", [])
+        b.text("${t(lang, .Description)}: $chosen")
+        b.element("textarea", [("name", "description"), ("rows", "3"), ("maxlength", "350")], "\n$description")
+        b.close("label")
+        button(mut b, "describe", "button primary", t(lang, .Save))
+        b.close("form")
+    }
+    if tags.is_empty() {
+        b.element("p", [("class", "meta")], t(lang, .NothingHere))
+        return b.to_str()
+    }
+    b.open("form", [("method", "post"), ("action", action.clone())])
+    b.open("ul", [("class", "rows")])
+    for i in 0..tags.len() {
+        let row = tags[i].clone()
+        b.open("li", [])
+        b.void_element("input", [("type", "checkbox"), ("name", "source_$i"), ("value", row.tag.clone()), ("aria-label", row.tag.clone())])
+        b.open("div", [])
+        anchor(mut b, "$action?tag=${encoded(row.tag)}", "", row.tag)
+        let described = if row.description.is_empty() { "" } else { " · ${row.description}" }
+        b.element("p", [("class", "meta")], "${lekhapoth.i18n.number(lang, row.count)} ${t(lang, .Parts)}$described")
+        b.close("div")
+        b.close("li")
+    }
+    b.close("ul")
+    b.open("div", [("class", "filters")])
+    b.void_element("input", [("type", "text"), ("name", "target"), ("maxlength", "60"), ("placeholder", t(lang, .MergeInto)), ("aria-label", t(lang, .MergeInto))])
+    button(mut b, "merge", "button primary", t(lang, .Merge))
+    b.close("div")
+    b.close("form")
+    b.to_str()
+}
+
+/// The addresses unfit for a link, each with the one that would replace it.
+pub fn slugs_content(lang: lekhapoth.i18n.Lang, found: Vec<Problem>, suggested: Vec<str>, total: u64) -> str {
+    let b = html.Buffer.new()
+    back_to(mut b, lang, "/admin", t(lang, .Admin))
+    b.element("h1", [], t(lang, .Addresses))
+    b.element("p", [], t(lang, .AddressesHelp))
+    if total == 0 {
+        b.element("p", [("class", "meta")], t(lang, .NothingHere))
+        return b.to_str()
+    }
+    b.element("p", [("class", "meta")], lekhapoth.i18n.number(lang, total.to_i64()))
+    let action = "${base(lang)}/admin/slugs"
+    for i in 0..found.len() {
+        b.open("section", [("class", "person")])
+        b.element("h2", [], found[i].title)
+        let path = if found[i].kind == "item" { "read" } else { "series" }
+        b.element("p", [("class", "meta")], "/$path/${found[i].slug}")
+        b.open("form", [("class", "filters"), ("method", "post"), ("action", action.clone())])
+        hidden_field(mut b, "kind", found[i].kind)
+        hidden_field(mut b, "id", found[i].id)
+        b.void_element("input", [("type", "text"), ("name", "slug"), ("maxlength", "80"), ("placeholder", suggested[i].clone()), ("aria-label", t(lang, .NewAddress))])
+        button(mut b, "one", "button", t(lang, .Repair))
+        b.close("form")
+        b.close("section")
+    }
+    b.open("form", [("class", "actions"), ("method", "post"), ("action", action.clone())])
+    button(mut b, "all", "button primary", t(lang, .RepairAll))
+    b.close("form")
+    b.to_str()
+}

@@ -44,6 +44,12 @@ priv fn admin_page(mut db: bsqlite.Database, lang: lekhapoth.i18n.Lang, rating: 
             _ => not_found(lang, site)
         }
     }
+    if is_taxonomy(section) {
+        return match taxonomy_page(mut db, lang, rating, actor, section, query)? {
+            .Show { status, content } => shown(status, lang, site, "/admin/$section", title, content)
+            _ => not_found(lang, site)
+        }
+    }
     let content = if section == "users" {
         let q = query_param(query, "q")
         let number = page_number(query)
@@ -136,17 +142,20 @@ priv fn administer(mut app: App, sent: Submission) -> Answer needs { std.sys.Fs,
     let .Show { lang, page } = target else { return answer(plain(404, "not found"), tenant.id, .Unmatched) }
     let .Admin { section } = page else { return answer(plain(404, "not found"), tenant.id, .Unmatched) }
     if !same_origin(sent.origin, sent.host) { return answer(plain(403, "forbidden"), tenant.id, .Admin) }
-    if section != "users" && section != "roles" && section != "content" && section != "edit" { return answer(plain(405, "method not allowed"), tenant.id, .Unmatched) }
+    if section != "users" && section != "roles" && section != "content" && section != "edit" && !is_taxonomy(section) { return answer(plain(405, "method not allowed"), tenant.id, .Unmatched) }
     let now_ms = std.sys.Clock.wall().ns / 1_000_000
     let admission = admit(mut app.registry.sites[site], sent.cookie, section_permission(section), now_ms)?
     let .Admitted { actor } = admission else { return answer(plain(404, "not found"), tenant.id, .Admin) }
-    if section == "content" || section == "edit" {
-        if !works_on_content(actor) { return answer(plain(404, "not found"), tenant.id, .Admin) }
+    let content = section == "content" || section == "edit"
+    if content || is_taxonomy(section) {
+        if content && !works_on_content(actor) { return answer(plain(404, "not found"), tenant.id, .Admin) }
         let rating = tenant.rating
         let new_id = random_id()?
         // Several statements make one change; a failure leaves none of them.
         lekhapoth.store.begin_change(mut app.registry.sites[site])?
-        let screen = if section == "content" {
+        let screen = if is_taxonomy(section) {
+            change_taxonomy(mut app.registry.sites[site], lang, rating, actor, section, sent.body, new_id, now_ms)?
+        } else if section == "content" {
             change_items(mut app.registry.sites[site], rating, actor, sent.body, new_id, now_ms)?
         } else {
             change_item(mut app.registry.sites[site], lang, rating, actor, sent.body, new_id, now_ms)?

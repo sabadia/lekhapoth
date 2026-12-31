@@ -1,0 +1,77 @@
+namespace lekhapoth.web
+
+priv fn posted_to(app: std.sync.Shared<std.sync.Mutex<App>>, host: str, section: str, body: str, cookie: str) -> u16 needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } {
+    admin_submit(app, admin_form(host, "/en/admin/$section", body, cookie)).response.status
+}
+
+test "series, tags and addresses change only for staff with the permission, and old links keep working" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("taxonomy")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let control = lekhapoth.tenant.open_control(dir.path())?
+        defer bsqlite.Database.close(move control)
+        lekhapoth.store.create_tenant(mut control, org("first", "First"), "first.example", 1)?
+        lekhapoth.store.create_tenant(mut control, org("second", "Second"), "second.example", 1)?
+        let shared = std.sync.Shared.new_mutex<App>(serving(dir.path())?)
+        defer std.sync.Shared.release_mutex_with(move shared, { move a => App.close(move a) })
+
+        let boss = registered(shared, "first.example", "boss%40example.com")
+        let reader = registered(shared, "first.example", "reader%40example.com")
+        let db = lekhapoth.tenant.open_site(dir.path(), "first")?
+        defer bsqlite.Database.close(move db)
+        assert lekhapoth.store.make_owner(mut db, "boss@example.com", 2)?
+
+        for section in ["collections", "tags", "slugs"] {
+            assert status_of(shared, "first.example", "/en/admin/$section", boss) == 200
+            assert status_of(shared, "first.example", "/en/admin/$section", reader) == 404
+            assert status_of(shared, "second.example", "/en/admin/$section", boss) == 302
+        }
+        let made = "action=save&name=River+Tales&description=d&visibility=public&language=en"
+        assert posted_to(shared, "first.example", "collections", made, reader) == 404
+        assert posted_to(shared, "second.example", "collections", made, boss) == 404
+        assert posted_to(shared, "first.example", "collections", "$made&adult=on", boss) == 400
+        assert lekhapoth.store.series_rows(mut db)?.len() == 0
+        assert posted_to(shared, "first.example", "collections", made, boss) == 303
+        assert posted_to(shared, "first.example", "collections", made, boss) == 303
+        let rows = lekhapoth.store.series_rows(mut db)?
+        assert rows.len() == 2 && rows[0].series.slug != rows[1].series.slug
+        let id = rows[0].series.id.clone()
+        let slug = rows[0].series.slug.clone()
+
+        // Renaming keeps the address.
+        assert posted_to(shared, "first.example", "collection", "action=save&id=$id&name=Sea&visibility=public&language=en&completed=on", boss) == 303
+        let renamed = lekhapoth.store.series_row(mut db, id)?
+        assert renamed.map({ move r => r.series.name == "Sea" && r.series.slug == slug && r.completed }) == .Some(true)
+
+        let part = "action=save&title=One&collection=$id&body=x&tags=sea%2C+ocean&status=published&visibility=public&language=en"
+        assert posted_to(shared, "first.example", "edit", part, boss) == 303
+        // A series with parts stays.
+        assert posted_to(shared, "first.example", "collection", "action=delete&id=$id", boss) == 403
+        assert posted_to(shared, "first.example", "collection", "action=delete&id=${rows[1].series.id}", boss) == 303
+        assert lekhapoth.store.series_rows(mut db)?.len() == 1
+
+        assert posted_to(shared, "first.example", "tags", "action=describe&tag=ocean&description=Water", boss) == 303
+        let merge = "action=merge&source_0=ocean&target=sea"
+        assert posted_to(shared, "first.example", "tags", merge, reader) == 404
+        assert posted_to(shared, "first.example", "tags", "action=merge&source_0=sea&target=sea", boss) == 403
+        assert posted_to(shared, "first.example", "tags", merge, boss) == 303
+        let tags = lekhapoth.store.tag_rows(mut db)?
+        assert tags.len() == 1 && tags[0].tag == "sea" && tags[0].description == "Water"
+        assert status_of(shared, "first.example", "/en/tag/ocean", "") == 308
+
+        // Only an unfit address can change, and the old one redirects.
+        let good = lekhapoth.store.content_list(mut db, lekhapoth.store.ContentFilter { words: "", state: "", collection_id: "" }, 0, 5, 0)?
+        assert posted_to(shared, "first.example", "slugs", "action=one&kind=item&id=${good[0].id}&slug=other", boss) == 403
+        let item = lekhapoth.store.Item {
+            id: "bad", collection_id: id.clone(), title: "Old Part", slug: "Old Part!", order_index: 2, synopsis: "",
+            body: "x", body_format: "markdown", word_count: 1, status: "published", visibility: "public",
+            adult: false, language: "en", published_at: 1,
+        }
+        lekhapoth.store.save_item(mut db, .General, item, 3)?
+        assert posted_to(shared, "first.example", "slugs", "action=one&kind=item&id=bad&slug=one", boss) == 403
+        assert posted_to(shared, "first.example", "slugs", "action=one&kind=item&id=bad&slug=", reader) == 404
+        assert posted_to(shared, "first.example", "slugs", "action=one&kind=item&id=bad&slug=", boss) == 303
+        assert lekhapoth.store.current_slug(mut db, "item", "Old Part!")? == .Some("old-part")
+        assert status_of(shared, "first.example", "/en/read/Old%20Part!", "") == 308
+    }
+}

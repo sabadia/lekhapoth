@@ -1,0 +1,144 @@
+namespace lekhapoth.store
+
+// Series, tags and addresses, as the admin manages them.
+
+@derive(Eq, Show)
+pub struct SeriesRow {
+    pub series: Collection,
+    pub completed: bool,
+    /// Items in it that were not taken down.
+    pub items: i64,
+}
+
+@derive(Eq, Show)
+pub struct TagRow {
+    pub tag: str,
+    pub count: i64,
+    pub description: str,
+}
+
+/// An item or series whose address may be replaced.
+pub struct SlugRow {
+    pub id: str,
+    pub slug: str,
+    pub title: str,
+}
+
+priv const SERIES_ROW: str = "SELECT c.id, c.name, c.slug, c.description, c.visibility, c.content_rating, c.language, c.status, (SELECT count(*) FROM content_items i WHERE i.collection_id = c.id AND i.deleted_at IS NULL) FROM collections c WHERE c.deleted_at IS NULL"
+
+priv fn read_series_row(rows: bsqlite.RowSet, row: u64) -> SeriesRow fails { std.Malformed } {
+    SeriesRow {
+        series: Collection {
+            id: column(rows, row, 0)?,
+            name: column(rows, row, 1)?,
+            slug: column(rows, row, 2)?,
+            description: column(rows, row, 3)?,
+            visibility: column(rows, row, 4)?,
+            adult: column(rows, row, 5)? != "safe",
+            language: column(rows, row, 6)?,
+        },
+        completed: column(rows, row, 7)? == "completed",
+        items: number(rows, row, 8),
+    }
+}
+
+pub fn series_rows(mut db: bsqlite.Database) -> Vec<SeriesRow> needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let none: Vec<bsqlite.OwnedVal> = []
+    let rows = bsqlite.Database.query_params(mut db, "$SERIES_ROW ORDER BY c.name, c.id", none.view_of())?
+    let out: Vec<SeriesRow> = []
+    for row in 0..rows.len() { out.push(read_series_row(rows, row)?) }
+    out
+}
+
+pub fn series_row(mut db: bsqlite.Database, id: str) -> Option<SeriesRow> needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let params: Vec<bsqlite.OwnedVal> = [text(id)]
+    let rows = bsqlite.Database.query_params(mut db, "$SERIES_ROW AND c.id = ?", params.view_of())?
+    if rows.is_empty() { return .None }
+    .Some(read_series_row(rows, 0)?)
+}
+
+/// Series slugs, live or retired, that start like `base`.
+pub fn series_slugs_like(mut db: bsqlite.Database, base: str) -> Vec<str> needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let stem = base[0..std.num.min(base.len(), 70)].clone()
+    let params: Vec<bsqlite.OwnedVal> = [text(stem)]
+    let out: Vec<str> = []
+    for sql in ["SELECT slug FROM collections WHERE instr(slug, ?) = 1", "SELECT alias FROM slug_aliases WHERE kind = 'collection' AND instr(alias, ?) = 1"] {
+        let rows = bsqlite.Database.query_params(mut db, sql, params.view_of())?
+        for row in 0..rows.len() { out.push(column(rows, row, 0)?) }
+    }
+    out
+}
+
+pub fn set_series_completed(mut db: bsqlite.Database, id: str, completed: bool) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let params: Vec<bsqlite.OwnedVal> = [text(if completed { "completed" } else { "active" }), text(id)]
+    let _ = bsqlite.Database.exec_params(mut db, "UPDATE collections SET status = ? WHERE id = ?", params.view_of())?
+}
+
+/// Removes a series that holds no live item; `false` when it still does.
+pub fn remove_series(mut db: bsqlite.Database, id: str, now_ms: i64) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
+    let params: Vec<bsqlite.OwnedVal> = [.Int(now_ms), text(id)]
+    bsqlite.Database.exec_params(mut db, "UPDATE collections SET deleted_at = ?1 WHERE id = ?2 AND deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM content_items WHERE collection_id = ?2 AND deleted_at IS NULL)", params.view_of())?;
+    bsqlite.Database.changes(db) == 1
+}
+
+/// Every tag on a live item, the most used first.
+pub fn tag_rows(mut db: bsqlite.Database) -> Vec<TagRow> needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let none: Vec<bsqlite.OwnedVal> = []
+    let rows = bsqlite.Database.query_params(mut db, "SELECT t.tag, count(*), max(m.description) FROM item_tags t JOIN content_items i ON i.id = t.item_id LEFT JOIN tag_metadata m ON m.tag = t.tag WHERE i.deleted_at IS NULL GROUP BY t.tag ORDER BY count(*) DESC, t.tag LIMIT 1000", none.view_of())?
+    let out: Vec<TagRow> = []
+    for row in 0..rows.len() { out.push(TagRow { tag: column(rows, row, 0)?, count: number(rows, row, 1), description: column(rows, row, 2)? }) }
+    out
+}
+
+pub fn tag_description(mut db: bsqlite.Database, tag: str) -> str needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let params: Vec<bsqlite.OwnedVal> = [text(tag)]
+    let rows = bsqlite.Database.query_params(mut db, "SELECT description FROM tag_metadata WHERE tag = ?", params.view_of())?
+    if rows.is_empty() { "" } else { column(rows, 0, 0)? }
+}
+
+pub fn describe_tag(mut db: bsqlite.Database, tag: str, description: str, now_ms: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let params: Vec<bsqlite.OwnedVal> = [text(tag), optional(description), .Int(now_ms)]
+    let _ = bsqlite.Database.exec_params(mut db, "INSERT INTO tag_metadata (tag, description, created_at, updated_at) VALUES (?1, ?2, ?3, ?3) ON CONFLICT (tag) DO UPDATE SET description = excluded.description, updated_at = excluded.updated_at", params.view_of())?
+}
+
+/// Folds `source` into `target`: on every item, removed ones too so that a
+/// restore cannot bring the old spelling back. The old name then redirects.
+pub fn merge_tag(mut db: bsqlite.Database, source: str, target: str, now_ms: i64) needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let both: Vec<bsqlite.OwnedVal> = [text(target), text(source)]
+    // Where an item has both, the target stays where it was.
+    let _ = bsqlite.Database.exec_params(mut db, "UPDATE OR IGNORE item_tags SET tag = ?1 WHERE tag = ?2", both.view_of())?
+    let gone: Vec<bsqlite.OwnedVal> = [text(source)]
+    let _ = bsqlite.Database.exec_params(mut db, "DELETE FROM item_tags WHERE tag = ?", gone.view_of())?
+
+    let described = tag_description(mut db, source)?
+    if !described.is_empty() && tag_description(mut db, target)?.is_empty() {
+        describe_tag(mut db, target, described, now_ms)?
+    }
+    let _ = bsqlite.Database.exec_params(mut db, "DELETE FROM tag_metadata WHERE tag = ?", gone.view_of())?
+
+    // A redirect stays one hop, and a live name is never an alias.
+    let _ = bsqlite.Database.exec_params(mut db, "UPDATE tag_aliases SET target = ?1 WHERE target = ?2", both.view_of())?
+    let live: Vec<bsqlite.OwnedVal> = [text(target)]
+    let _ = bsqlite.Database.exec_params(mut db, "DELETE FROM tag_aliases WHERE alias = ?", live.view_of())?
+    let alias: Vec<bsqlite.OwnedVal> = [text(source), text(target), .Int(now_ms)]
+    let _ = bsqlite.Database.exec_params(mut db, "INSERT INTO tag_aliases (alias, target, created_at) VALUES (?, ?, ?) ON CONFLICT (alias) DO UPDATE SET target = excluded.target", alias.view_of())?
+}
+
+/// Every live address of items (`item`) or series (`collection`).
+pub fn addresses(mut db: bsqlite.Database, kind: str) -> Vec<SlugRow> needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let sql = if kind == "item" { "SELECT id, slug, title FROM content_items WHERE deleted_at IS NULL ORDER BY created_at, id" } else { "SELECT id, slug, name FROM collections WHERE deleted_at IS NULL ORDER BY created_at, id" }
+    let none: Vec<bsqlite.OwnedVal> = []
+    let rows = bsqlite.Database.query_params(mut db, sql, none.view_of())?
+    let out: Vec<SlugRow> = []
+    for row in 0..rows.len() { out.push(SlugRow { id: column(rows, row, 0)?, slug: column(rows, row, 1)?, title: column(rows, row, 2)? }) }
+    out
+}
+
+/// Gives an item or series a new slug and keeps the old one as a redirect.
+pub fn replace_slug(mut db: bsqlite.Database, kind: str, id: str, old: str, new: str, now_ms: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let sql = if kind == "item" { "UPDATE content_items SET slug = ? WHERE id = ?" } else { "UPDATE collections SET slug = ? WHERE id = ?" }
+    let params: Vec<bsqlite.OwnedVal> = [text(new), text(id)]
+    let _ = bsqlite.Database.exec_params(mut db, sql, params.view_of())?
+    let alias: Vec<bsqlite.OwnedVal> = [text(kind), text(old), text(id), .Int(now_ms)]
+    let _ = bsqlite.Database.exec_params(mut db, "INSERT INTO slug_aliases (kind, alias, target_id, created_at) VALUES (?, ?, ?, ?) ON CONFLICT (kind, alias) DO UPDATE SET target_id = excluded.target_id", alias.view_of())?
+}
