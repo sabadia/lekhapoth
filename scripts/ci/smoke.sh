@@ -32,6 +32,8 @@ done
 [ "$(code one.localhost /assets/style.css)" = 200 ] || fail "the stylesheet is missing"
 case $(get one.localhost /bn) in *Two*) fail "tenant one shows tenant two" ;; *One*) ;; *) fail "tenant one has no name" ;; esac
 [ "$(code other.localhost /bn)" = 404 ] || fail "an unknown host was answered"
+"$bin" tenant host "$data" two other.localhost >/dev/null || fail "a second hostname was refused"
+[ "$(get other.localhost /healthz)" = "ok two" ] || fail "the added hostname does not reach its tenant"
 grep -q '"tenant":"two"' "$data/logs/serve.log" || fail "no request was logged"
 ! grep -q 'localhost' "$data/logs/serve.log" || fail "the log holds a hostname"
 echo "smoke: ok"

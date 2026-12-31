@@ -6,6 +6,8 @@ The server pulls its own releases, so GitHub holds no key to it. It runs as syst
 sh deploy/install.sh
 ~/lekhapoth/update.sh            # first release, without waiting for the timer
 ~/lekhapoth/current/lekhapoth tenant add ~/lekhapoth/data ID adult HOSTNAME NAME
+~/lekhapoth/current/lekhapoth tenant host ~/lekhapoth/data ID ANOTHER_HOSTNAME   # no restart needed
+~/lekhapoth/current/lekhapoth tenant indexing ~/lekhapoth/data ID off   # for a preview copy
 ```
 
 Needs `curl`, `sqlite3`, `flock` and `sha256sum`.
