@@ -10,7 +10,7 @@ done
 mkdir -p "$root/data" "$HOME/.config/systemd/user"
 chmod 700 "$root" "$root/data"
 install -m 700 "$here/update.sh" "$here/backup.sh" "$here/restore.sh" "$root/"
-install -m 644 "$here"/lekhapoth.service "$here"/lekhapoth-update.service "$here"/lekhapoth-update.timer "$here"/lekhapoth-backup.service "$here"/lekhapoth-backup.timer "$HOME/.config/systemd/user/"
+install -m 644 "$here"/lekhapoth.service "$here"/lekhapoth-worker.service "$here"/lekhapoth-update.service "$here"/lekhapoth-update.timer "$here"/lekhapoth-backup.service "$here"/lekhapoth-backup.timer "$HOME/.config/systemd/user/"
 systemctl --user daemon-reload
 systemctl --user enable lekhapoth.service
 systemctl --user enable --now lekhapoth-update.timer lekhapoth-backup.timer

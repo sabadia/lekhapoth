@@ -1,0 +1,77 @@
+namespace lekhapoth.store
+
+// The job queue in `control.db`. `serve` adds jobs and one `worker` process
+// runs them. A payload can name a person or hold a link, so it is wiped as soon
+// as the job is over.
+
+/// Tries before a job is given up.
+pub const JOB_ATTEMPTS: i64 = 5
+
+pub struct Job {
+    pub id: i64,
+    /// Empty for a job of the whole installation.
+    pub tenant: str,
+    pub kind: str,
+    pub payload: str,
+    /// Tries including this one.
+    pub attempts: i64,
+}
+
+pub fn enqueue_job(mut control: bsqlite.Database, tenant_id: str, kind: str, payload: str, run_at_ms: i64, now_ms: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let params: Vec<bsqlite.OwnedVal> = [optional(tenant_id), text(kind), text(payload), .Int(run_at_ms), .Int(now_ms)]
+    let _ = bsqlite.Database.exec_params(mut control, "INSERT INTO jobs (tenant_id, kind, payload, run_at, created_at) VALUES (?, ?, ?, ?, ?)", params.view_of())?
+}
+
+/// Takes the oldest job that is due. Only the one worker calls this.
+pub fn claim_job(mut control: bsqlite.Database, now_ms: i64) -> Option<Job> needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let due: Vec<bsqlite.OwnedVal> = [.Int(now_ms)]
+    let rows = bsqlite.Database.query_params(mut control, "SELECT id, tenant_id, kind, payload, attempts FROM jobs WHERE status = 'queued' AND run_at <= ? ORDER BY run_at, id LIMIT 1", due.view_of())?
+    if rows.cell(0, 0).is_none() { return .None }
+    let job = Job { id: number(rows, 0, 0), tenant: column(rows, 0, 1)?, kind: column(rows, 0, 2)?, payload: column(rows, 0, 3)?, attempts: number(rows, 0, 4) + 1 }
+    let params: Vec<bsqlite.OwnedVal> = [.Int(job.attempts), .Int(job.id)]
+    let _ = bsqlite.Database.exec_params(mut control, "UPDATE jobs SET status = 'running', attempts = ? WHERE id = ?", params.view_of())?
+    .Some(job)
+}
+
+pub fn finish_job(mut control: bsqlite.Database, id: i64, now_ms: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let params: Vec<bsqlite.OwnedVal> = [.Int(now_ms), .Int(id)]
+    let _ = bsqlite.Database.exec_params(mut control, "UPDATE jobs SET status = 'done', payload = '{}', error = NULL, finished_at = ? WHERE id = ?", params.view_of())?
+}
+
+/// Queues the job again after a pause that doubles from a minute, or gives it
+/// up. `code` is one of the worker's own words, never text from outside.
+pub fn fail_job(mut control: bsqlite.Database, job: Job, code: str, now_ms: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    if job.attempts >= JOB_ATTEMPTS {
+        let params: Vec<bsqlite.OwnedVal> = [text(code), .Int(now_ms), .Int(job.id)]
+        let _ = bsqlite.Database.exec_params(mut control, "UPDATE jobs SET status = 'failed', payload = '{}', error = ?, finished_at = ? WHERE id = ?", params.view_of())?
+        return
+    }
+    let pause: i64 = 60_000
+    for _ in 1..job.attempts.to_u64() { pause = pause * 2 }
+    let params: Vec<bsqlite.OwnedVal> = [text(code), .Int(now_ms + pause), .Int(job.id)]
+    let _ = bsqlite.Database.exec_params(mut control, "UPDATE jobs SET status = 'queued', error = ?, run_at = ? WHERE id = ?", params.view_of())?
+}
+
+/// Jobs a stopped worker left half done are queued again.
+pub fn requeue_running(mut control: bsqlite.Database) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = bsqlite.Database.exec(mut control, "UPDATE jobs SET status = 'queued' WHERE status = 'running'")?
+}
+
+/// Queues a job of this kind unless one is already waiting or running.
+pub fn ensure_job(mut control: bsqlite.Database, kind: str, run_at_ms: i64, now_ms: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let params: Vec<bsqlite.OwnedVal> = [text(kind)]
+    let rows = bsqlite.Database.query_params(mut control, "SELECT 1 FROM jobs WHERE kind = ? AND status IN ('queued', 'running') LIMIT 1", params.view_of())?
+    if rows.cell(0, 0).is_none() { enqueue_job(mut control, "", kind, "{}", run_at_ms, now_ms)? }
+}
+
+/// Forgets jobs that ended before `before_ms`.
+pub fn purge_jobs(mut control: bsqlite.Database, before_ms: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let params: Vec<bsqlite.OwnedVal> = [.Int(before_ms)]
+    let _ = bsqlite.Database.exec_params(mut control, "DELETE FROM jobs WHERE status IN ('done', 'failed') AND finished_at < ?", params.view_of())?
+}
+
+/// Takes a multi-tenant account out of one tenant; the account stays.
+pub fn remove_membership(mut control: bsqlite.Database, account_id: str, tenant_id: str) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let params: Vec<bsqlite.OwnedVal> = [text(account_id), text(tenant_id)]
+    let _ = bsqlite.Database.exec_params(mut control, "DELETE FROM memberships WHERE account_id = ? AND tenant_id = ?", params.view_of())?
+}

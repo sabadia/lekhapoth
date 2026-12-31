@@ -1,0 +1,68 @@
+namespace lekhapoth.worker
+
+priv fn worker_org(id: str) -> lekhapoth.store.Tenant {
+    lekhapoth.store.Tenant { id: id.clone(), name: "One", rating: .General, suspended: false, default_language: "en" }
+}
+
+priv fn count(mut db: bsqlite.Database, sql: str) -> i64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = bsqlite.Database.query(mut db, sql)?
+    if rows.cell(0, 0) is .Some(value) {
+        if value is .Int(n) { return n }
+    }
+    -1
+}
+
+test "a closed account is emptied by the worker, an open one is left alone" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("worker")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let control = lekhapoth.tenant.open_control(dir.path())?
+        defer bsqlite.Database.close(move control)
+        lekhapoth.store.create_tenant(mut control, worker_org("one"), "one.example", 1)?
+        let db = lekhapoth.tenant.open_site(dir.path(), "one")?
+        defer bsqlite.Database.close(move db)
+        assert lekhapoth.store.create_user(mut db, "u1", "a@example.com", "A Reader", "hash", 1)?
+        assert lekhapoth.store.create_user(mut db, "u2", "b@example.com", "B Reader", "hash", 1)?
+        lekhapoth.store.start_session(mut db, "s1", "u1", "token", 1, 9_000_000_000_000)?
+        lekhapoth.store.close_user(mut db, "u1", 2)?
+        assert lekhapoth.store.session_user(mut db, "token", 3)?.is_none()
+
+        for id in ["u1", "u2"] {
+            lekhapoth.store.enqueue_job(mut control, "one", "erase_account", std.json.encode(Erase { user: id.clone() }), 10, 10)?
+        }
+        let log = lekhapoth.observe.Log.worker("${dir.path()}/logs", 1)
+        for _ in 0..5 {
+            let _ = run_one(mut control, dir.path(), mut log, 100)?
+        }
+
+        assert count(mut db, "SELECT COUNT(*) FROM users WHERE id = 'u1' AND email LIKE 'deleted+%@deleted.invalid' AND display_name = '' AND password_hash IS NULL")? == 1
+        assert count(mut db, "SELECT COUNT(*) FROM refresh_tokens")? == 0
+        assert count(mut db, "SELECT COUNT(*) FROM users WHERE id = 'u2' AND email = 'b@example.com'")? == 1
+        // Nothing personal is left in the queue, and the address is free again.
+        assert count(mut control, "SELECT COUNT(*) FROM jobs WHERE status = 'done' AND payload = '{}'")? == 3
+        assert lekhapoth.store.create_user(mut db, "u3", "a@example.com", "Again", "hash", 4)?
+        // Tomorrow's tidying is already queued.
+        assert count(mut control, "SELECT COUNT(*) FROM jobs WHERE kind = 'cleanup' AND status = 'queued'")? == 1
+    }
+}
+
+test "a failing job waits longer each time and is given up after five tries" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("worker")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let control = lekhapoth.tenant.open_control(dir.path())?
+        defer bsqlite.Database.close(move control)
+        lekhapoth.store.enqueue_job(mut control, "", "nonsense", "{}", 0, 0)?
+        let now: i64 = 0
+        for _ in 0..5 {
+            let .Some(job) = lekhapoth.store.claim_job(mut control, now)? else {
+                assert false
+                return
+            }
+            lekhapoth.store.fail_job(mut control, job, "unknown_kind", now)?
+            now = now + 3_600_000
+        }
+        assert lekhapoth.store.claim_job(mut control, now)?.is_none()
+        assert count(mut control, "SELECT COUNT(*) FROM jobs WHERE status = 'failed' AND attempts = 5")? == 1
+    }
+}

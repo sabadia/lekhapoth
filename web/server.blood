@@ -158,11 +158,12 @@ priv fn page_response(mut db: bsqlite.Database, lang: lekhapoth.i18n.Lang, page:
             shown(200, lang, site, "/signup", lekhapoth.i18n.tr(lang, .SignUp), sign_up_content(lang, "", ""))
         }
         .SignOut => not_found(lang, site)
+        .DeleteAccount => not_found(lang, site)
         .Account => {
             let .Some(user) = lekhapoth.store.session_user(mut db, token_hash(session_token(cookie)), now_ms)? else {
                 return redirect("/${lekhapoth.i18n.Lang.code(lang)}/signin")
             }
-            shown(200, lang, site, "/account", lekhapoth.i18n.tr(lang, .Account), account_content(lang, user.display_name, user.email))
+            shown(200, lang, site, "/account", lekhapoth.i18n.tr(lang, .Account), account_content(lang, user.display_name, user.email, ""))
         }
         .Admin { section } => admin_page(mut db, lang, site, section, query, cookie, now_ms)?
         .Library => {
@@ -322,6 +323,7 @@ priv fn page_path(page: Page) -> str {
         .SignUp => "/signup"
         .SignOut => "/signout"
         .Account => "/account"
+        .DeleteAccount => "/delete-account"
         .Admin { section } => if section.is_empty() { "/admin" } else { "/admin/$section" }
         .Library => "/library"
         .ReadingList { slug } => "/library/lists/${encoded(slug)}"
@@ -369,6 +371,7 @@ priv fn route_of(page: Page) -> lekhapoth.observe.Route {
         .SignUp => .Auth
         .SignOut => .Auth
         .Account => .Auth
+        .DeleteAccount => .Auth
         .Admin { .. } => .Admin
         .Library => .Library
         .ReadingList { .. } => .Library

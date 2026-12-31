@@ -15,6 +15,8 @@ pub enum Page {
     /// Only ever posted to.
     SignOut,
     Account,
+    /// Only ever posted to, from the account page.
+    DeleteAccount,
     /// The tenant admin; `section` is empty for its front page.
     Admin { section: str },
     Library,
@@ -63,6 +65,7 @@ priv fn page_of(parts: Vec<str>) -> Option<Page> {
         if first == "signup" { return .Some(.SignUp) }
         if first == "signout" { return .Some(.SignOut) }
         if first == "account" { return .Some(.Account) }
+        if first == "delete-account" { return .Some(.DeleteAccount) }
         if first == "admin" { return .Some(.Admin { section: "" }) }
         if first == "library" { return .Some(.Library) }
         if first == "about" || first == "terms" || first == "privacy" { return .Some(.Text { name: first }) }

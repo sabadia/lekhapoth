@@ -7,7 +7,8 @@ bin=$1
 port=${2:-8099}
 data=$(mktemp -d)
 pid=
-trap '[ -z "$pid" ] || kill "$pid" 2>/dev/null || true; rm -rf "$data"' EXIT
+worker=
+trap '[ -z "$pid" ] || kill "$pid" 2>/dev/null || true; [ -z "$worker" ] || kill "$worker" 2>/dev/null || true; rm -rf "$data"' EXIT
 
 "$bin" tenant add "$data" one adult one.localhost "One"
 "$bin" tenant add "$data" two general two.localhost "Two" en
@@ -38,4 +39,15 @@ case $(get one.localhost /bn) in *Two*) fail "tenant one shows tenant two" ;; *O
 [ "$(curl -s --max-time 5 -o /dev/null -w '%{http_code}' -H "Host: one.localhost" -H "Origin: http://one.localhost" -d slug=x "http://127.0.0.1:$port/en/library/save")" = 303 ] || fail "a library form is not routed"
 grep -q '"tenant":"two"' "$data/logs/serve.log" || fail "no request was logged"
 ! grep -q 'localhost' "$data/logs/serve.log" || fail "the log holds a hostname"
+# A second process on the same databases, while the server has them open.
+"$bin" worker "$data" &
+worker=$!
+i=0
+until grep -q '"kind":"cleanup"' "$data/logs/worker.log" 2>/dev/null; do
+	i=$((i + 1))
+	[ "$i" -lt 50 ] || fail "the worker ran no job"
+	sleep 0.2
+done
+grep -q '"level":"info"' "$data/logs/worker.log" || fail "the worker's job failed"
+[ "$(code one.localhost /bn)" = 200 ] || fail "the server stopped answering beside the worker"
 echo "smoke: ok"

@@ -55,6 +55,7 @@ fn Route.code(route: Route) -> str {
 
 pub struct Log {
     priv dir: str,
+    priv name: str,
     priv max_bytes: u64,
     priv started_ms: i64,
     priv requests: u64,
@@ -84,10 +85,15 @@ priv struct Line {
 pub fn Log.new(dir: str, started_ms: i64) -> Log { Log.rotating_at(dir, started_ms, MAX_BYTES) }
 
 pub fn Log.rotating_at(dir: str, started_ms: i64, max_bytes: u64) -> Log {
-    Log { dir: dir.clone(), max_bytes, started_ms, requests: 0 }
+    Log { dir: dir.clone(), name: "serve.log", max_bytes, started_ms, requests: 0 }
 }
 
-pub fn Log.path(log: Log) -> str { "${log.dir}/serve.log" }
+/// The worker's own file, so two processes never rotate the same one.
+pub fn Log.worker(dir: str, started_ms: i64) -> Log {
+    Log { dir: dir.clone(), name: "worker.log", max_bytes: MAX_BYTES, started_ms, requests: 0 }
+}
+
+pub fn Log.path(log: Log) -> str { "${log.dir}/${log.name}" }
 
 /// Writes one request line. A log that cannot be written is reported on stderr
 /// and never fails the request.
@@ -103,6 +109,32 @@ pub fn Log.request(mut log: Log, r: Request, now_ms: i64) needs { std.sys.Fs, st
         route: Route.code(r.route),
         status: r.status.to_u64(),
         duration_ms: r.duration_ms,
+    }
+    let written: Option<()> = try append(log, "${std.json.encode(line)}\n")
+    if written.is_none() { std.sys.Stdio.eprintln("log: could not write") }
+}
+
+@derive(std.Json)
+priv struct JobLine {
+    ts_ms: i64,
+    level: str,
+    event: str,
+    tenant: str,
+    kind: str,
+    attempt: u64,
+    duration_ms: u64,
+}
+
+/// Writes one line for a finished job. `kind` is logged only if it is a known one.
+pub fn Log.job(mut log: Log, tenant: str, kind: str, ok: bool, attempt: u64, duration_ms: u64, now_ms: i64) needs { std.sys.Fs, std.sys.Stdio } {
+    let line = JobLine {
+        ts_ms: now_ms,
+        level: if ok { "info" } else { "error" },
+        event: "job",
+        tenant: if lekhapoth.domain.is_tenant_id(tenant) { tenant.clone() } else { "" },
+        kind: if kind == "cleanup" || kind == "erase_account" || kind == "send_email" { kind.clone() } else { "other" },
+        attempt,
+        duration_ms,
     }
     let written: Option<()> = try append(log, "${std.json.encode(line)}\n")
     if written.is_none() { std.sys.Stdio.eprintln("log: could not write") }

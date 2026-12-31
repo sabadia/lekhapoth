@@ -106,3 +106,25 @@ test "a multi-tenant account signs in only where it is a member" {
         assert submit(shared, form("second.example", "/en/signin", details)).response.status == 401
     }
 }
+
+test "deleting an account needs the password and ends it at once" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("auth")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let control = lekhapoth.tenant.open_control(dir.path())?
+        defer bsqlite.Database.close(move control)
+        lekhapoth.store.create_tenant(mut control, org("first", "First"), "first.example", 1)?
+        let shared = std.sync.Shared.new_mutex<App>(serving(dir.path())?)
+        defer std.sync.Shared.release_mutex_with(move shared, { move a => App.close(move a) })
+
+        let details = "name=A&email=a%40example.com&password=long+enough+password"
+        let session = cookie_of(submit(shared, form("first.example", "/en/signup", details)).response)
+        assert submit(shared, form("first.example", "/en/delete-account", "password=wrong", session)).response.status == 401
+        assert account_page(shared, "first.example", session) == 200
+        assert submit(shared, form("first.example", "/en/delete-account", "password=long+enough+password", session)).response.status == 303
+        assert account_page(shared, "first.example", session) == 302
+        assert submit(shared, form("first.example", "/en/signin", details)).response.status == 401
+        let rows = bsqlite.Database.query(mut control, "SELECT 1 FROM jobs WHERE kind = 'erase_account' AND status = 'queued'")?
+        assert rows.cell(0, 0).is_some()
+    }
+}

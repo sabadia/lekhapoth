@@ -92,6 +92,11 @@ pub fn Registry.member_password(mut r: Registry, account_id: str, tenant_id: str
     lekhapoth.store.member_password(mut r.control, account_id, tenant_id)? ?? ""
 }
 
+/// Queues a job for the worker.
+pub fn Registry.enqueue(mut r: Registry, tenant_id: str, kind: str, payload: str, now_ms: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    lekhapoth.store.enqueue_job(mut r.control, tenant_id, kind, payload, now_ms, now_ms)?
+}
+
 pub fn Registry.close(move r: Registry) needs { std.sys.Fs } {
     let Registry { control, sites, .. } = r
     bsqlite.Database.close(move control)
