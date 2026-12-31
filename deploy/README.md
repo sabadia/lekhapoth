@@ -107,3 +107,18 @@ Register on the tenant's own site, then on the server:
 The admin is at `/bn/admin` and `/en/admin`. An owner can give others a role
 below their own; a role never carries a permission its maker lacks, and the
 owner role can only be given from the command line.
+
+With `settings.manage` (owner and admin roles) a tenant also sets, under the
+admin:
+
+- **Features**: registration, library (with following), search, reactions,
+  reports, offline reading. Off means 404 for the page and the API.
+- **Branding**: site name, colours (`#rrggbb`), site or device font, share image
+  address, search-engine description, languages and default language. Logo and
+  favicon upload are not available yet. Mail is sent under the site name, from
+  the server's one sender address.
+- **Menu** and **Home page**: menu entries, the order of the home sections and an
+  introduction per language.
+- **Pages**: about, terms and privacy in Markdown per language. A page left empty
+  does not exist and is not linked from the footer. `lekhapoth tenant page` still
+  works.

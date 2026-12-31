@@ -103,12 +103,12 @@ pub fn report_box(lang: lekhapoth.i18n.Lang, slug: str) -> str {
     b.open("form", [("class", "account"), ("method", "post"), ("action", "${base(lang)}/library/report")])
     b.void_element("input", [("type", "hidden"), ("name", "slug"), ("value", slug.clone())])
     b.void_element("input", [("type", "hidden"), ("name", "next"), ("value", "${base(lang)}/read/${encoded(slug)}")])
-    b.open("select", [("name", "reason"), ("aria-label", t(lang, .Report))])
+    let reasons: Vec<(str, str)> = []
     for i in 0..lekhapoth.store.REPORT_REASONS.len() {
         let reason = lekhapoth.store.REPORT_REASONS[i]
-        b.element("option", [("value", reason.clone())], reason_label(lang, reason))
+        reasons.push((reason.clone(), reason_label(lang, reason)))
     }
-    b.close("select")
+    drop_down(mut b, "reason", t(lang, .Report), "", reasons)
     b.element("textarea", [("name", "details"), ("maxlength", "2000"), ("rows", "3"), ("aria-label", t(lang, .ReportDetails)), ("placeholder", t(lang, .ReportDetails))], "")
     b.element("button", [("class", "button"), ("type", "submit")], t(lang, .Report))
     b.close("form")

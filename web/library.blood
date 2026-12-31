@@ -115,6 +115,10 @@ priv fn library_answer(mut app: App, sent: Submission, lang: lekhapoth.i18n.Lang
         let .Some(user) = reader(mut app.registry.sites[site], sent.cookie, now_ms)? else {
             return answer(see_other("/$code/signin"), tenant.id, .Library)
         }
+        // Votes and reports have switches of their own; the rest is the library.
+        if action != "react" && action != "report" && !switched_on(mut app.registry.sites[site], "library")? {
+            return answer(plain(404, "not found"), tenant.id, .Unmatched)
+        }
         // Reports reach people, so they are rationed harder.
         let weight = if action == "report" { REPORT_WEIGHT } else { WRITE_WEIGHT }
         if throttled(mut app, "write ${tenant.id} ${user.id}", weight, std.sys.Clock.now()) > 0 {
@@ -209,7 +213,8 @@ pub fn library_content(lang: lekhapoth.i18n.Lang, lists: Vec<lekhapoth.store.Rea
         button_form(mut b, lang, "forget", [], t(lang, .ClearHistory))
     }
     // Moves what the old site kept in this browser into the account.
-    b.element("script", [("src", "/assets/library-import.js?v=${lekhapoth.VERSION}"), ("defer", "defer"), ("data-action", "${base(lang)}/library/import")], "")
+    // `element` refuses a script; everything here is the server's own.
+    b.raw_trusted("<script src=\"/assets/library-import.js?v=${lekhapoth.VERSION}\" defer data-action=\"${base(lang)}/library/import\"></script>")
     b.to_str()
 }
 

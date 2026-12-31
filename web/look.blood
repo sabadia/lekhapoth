@@ -1,0 +1,221 @@
+namespace lekhapoth.web
+
+// What a tenant chose: features, languages, branding, menu and home page. Read
+// from its own settings on each request, so a change shows at once and one
+// tenant's choices cannot reach another.
+
+priv const MENU_MAX: u64 = 12
+
+/// A menu entry of the tenant's own.
+pub struct MenuLink {
+    pub bn: str,
+    pub en: str,
+    /// Starts with `/` (a page of this site, after the language) or `https://`.
+    pub to: str,
+}
+
+pub struct Look {
+    pub settings: Vec<(str, str)>,
+}
+
+pub fn read_look(mut db: bsqlite.Database) -> Look needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    Look { settings: lekhapoth.store.all_settings(mut db)? }
+}
+
+/// The stored JSON text of a setting, or empty.
+priv fn Look.raw(look: Look, key: str) -> str {
+    for i in 0..look.settings.len() {
+        if look.settings[i].0 == key { return look.settings[i].1.clone() }
+    }
+    ""
+}
+
+/// A setting that was stored as a JSON string, or empty.
+pub fn Look.text(look: Look, key: str) -> str {
+    let raw = Look.raw(look, key)
+    if raw.is_empty() { return "" }
+    let decoded: Option<str> = try std.json.decode<str>(raw)
+    decoded ?? ""
+}
+
+/// Features are on unless switched off.
+pub fn Look.on(look: Look, feature: str) -> bool {
+    Look.raw(look, "feature.$feature") != "false"
+}
+
+/// The languages this tenant serves.
+pub fn Look.languages(look: Look) -> Vec<str> {
+    let chosen = Look.text(look, "site.languages")
+    if chosen == "bn" { ["bn"] } else if chosen == "en" { ["en"] } else { ["bn", "en"] }
+}
+
+/// The language an address without one goes to.
+pub fn Look.preferred(look: Look, registered: lekhapoth.i18n.Lang) -> lekhapoth.i18n.Lang {
+    let served = Look.languages(look)
+    let wanted = if served.len() == 1 { served[0].clone() } else { Look.text(look, "site.language") }
+    lekhapoth.i18n.parse_lang(wanted) ?? registered
+}
+
+/// `#rrggbb` and nothing else: the value is written into a stylesheet.
+pub fn is_colour(text: str) -> bool {
+    if text.len() != 7 || !text.starts_with("#") { return false }
+    let digits = "0123456789abcdefABCDEF"
+    for i in 1..7 {
+        if !digits.contains(text[i..i + 1].clone()) { return false }
+    }
+    true
+}
+
+priv fn Look.colour(look: Look, key: str) -> str {
+    let value = Look.text(look, key)
+    if is_colour(value) { value } else { "" }
+}
+
+/// The part of the stylesheet's address that changes when it does, or empty
+/// when the tenant kept the shipped look.
+pub fn Look.theme_version(look: Look) -> str {
+    let light = Look.colour(look, "brand.colour")
+    let dark = Look.colour(look, "brand.colour_dark")
+    let system = Look.text(look, "brand.font") == "system"
+    if light.is_empty() && dark.is_empty() && !system { return "" }
+    "${light.replace("#", "")}-${dark.replace("#", "")}-${if system { "s" } else { "b" }}"
+}
+
+/// The tenant's own rules, loaded after the shipped stylesheet.
+pub fn theme_css(look: Look) -> str {
+    let light = Look.colour(look, "brand.colour")
+    let dark = Look.colour(look, "brand.colour_dark")
+    let out = ""
+    if !light.is_empty() || !dark.is_empty() {
+        // Both are written: a light colour alone would win over the dark default.
+        out.push(":root { --primary: ${if light.is_empty() { "#171717" } else { light }}; }\n")
+        out.push("@media (prefers-color-scheme: dark) { :root { --primary: ${if dark.is_empty() { "#fafafa" } else { dark }}; } }\n")
+        out.push(".brand, .prose a { color: var(--primary); }\n.bar { border-bottom: 3px solid var(--primary); }\n")
+    }
+    if Look.text(look, "brand.font") == "system" { out.push("body { font-family: system-ui, sans-serif; }\n") }
+    out
+}
+
+/// Whether `to` may be a menu target.
+priv fn is_target(to: str) -> bool {
+    (to.starts_with("/") && !to.starts_with("//")) || to.starts_with("https://")
+}
+
+/// Menu lines, each `Bangla label | English label | address`. `.None` when a
+/// line is not of that form or there are too many.
+pub fn parse_menu(text: str) -> Option<Vec<MenuLink>> {
+    let out: Vec<MenuLink> = []
+    for line in text.split("\n") {
+        let one = line.trim()
+        if one.is_empty() { continue }
+        let parts = one.split("|")
+        if parts.len() != 3 { return .None }
+        let link = MenuLink { bn: parts[0].trim().clone(), en: parts[1].trim().clone(), to: parts[2].trim().clone() }
+        if link.bn.is_empty() || link.en.is_empty() || !is_target(link.to) { return .None }
+        out.push(link)
+    }
+    if out.len() > MENU_MAX { return .None }
+    .Some(out)
+}
+
+/// The home page's sections, in order.
+pub fn Look.sections(look: Look) -> Vec<str> {
+    let chosen = Look.text(look, "home.sections")
+    if chosen.is_empty() { return ["latest", "series"] }
+    let out: Vec<str> = []
+    for name in chosen.split(",") {
+        if name == "latest" || name == "series" || name == "tags" { out.push(name.clone()) }
+    }
+    out
+}
+
+priv fn has_text(look: Look, name: str, code: str) -> bool {
+    !Look.text(look, "page.$name.$code").trim().is_empty()
+}
+
+/// The header of a page: the tenant's name, menu and language switch.
+pub fn header_html(look: Look, lang: lekhapoth.i18n.Lang, site: str, path: str) -> str {
+    let code = lekhapoth.i18n.Lang.code(lang)
+    let b = html.Buffer.new()
+    b.element("a", [("class", "brand"), ("href", "/$code")], site)
+    b.open("nav", [])
+    let custom = parse_menu(Look.text(look, "nav.menu")) ?? []
+    if custom.is_empty() {
+        link(mut b, "/$code", lekhapoth.i18n.tr(lang, .Home))
+        link(mut b, "/$code/series", lekhapoth.i18n.tr(lang, .Series))
+        link(mut b, "/$code/tags", lekhapoth.i18n.tr(lang, .Tags))
+        if Look.on(look, "search") { link(mut b, "/$code/search", lekhapoth.i18n.tr(lang, .Search)) }
+    } else {
+        for i in 0..custom.len() {
+            let to = if custom[i].to.starts_with("/") { "/$code${if custom[i].to == "/" { "" } else { custom[i].to.clone() }}" } else { custom[i].to.clone() }
+            if !Look.on(look, "search") && custom[i].to == "/search" { continue }
+            if !Look.on(look, "library") && (custom[i].to == "/library" || custom[i].to == "/following") { continue }
+            link(mut b, to, if lang is .Bn { custom[i].bn.clone() } else { custom[i].en.clone() })
+        }
+    }
+    link(mut b, "/$code/account", lekhapoth.i18n.tr(lang, .Account))
+    if Look.languages(look).len() > 1 {
+        let other = lekhapoth.i18n.Lang.other(lang)
+        let other_code = lekhapoth.i18n.Lang.code(other)
+        b.element("a", [("href", "/$other_code$path"), ("lang", other_code.clone()), ("hreflang", other_code.clone())], lekhapoth.i18n.Lang.name(other))
+    }
+    b.close("nav")
+    b.to_str()
+}
+
+/// The footer: only the pages the tenant has written in this language.
+pub fn footer_html(look: Look, lang: lekhapoth.i18n.Lang) -> str {
+    let code = lekhapoth.i18n.Lang.code(lang)
+    let b = html.Buffer.new()
+    if has_text(look, "about", code) { link(mut b, "/$code/about", lekhapoth.i18n.tr(lang, .About)) }
+    if has_text(look, "terms", code) { link(mut b, "/$code/terms", lekhapoth.i18n.tr(lang, .Terms)) }
+    if has_text(look, "privacy", code) { link(mut b, "/$code/privacy", lekhapoth.i18n.tr(lang, .Privacy)) }
+    b.to_str()
+}
+
+/// `text` with what lies between the first `open` and the next `close` replaced.
+priv fn between(text: str, open: str, close: str, inner: str) -> str {
+    let head = text.split(open)
+    if head.len() < 2 { return text.clone() }
+    let before = head[0].clone()
+    let rest = text[before.len() + open.len()..text.len()].clone()
+    let tail = rest.split(close)
+    if tail.len() < 2 { return text.clone() }
+    let after = rest[tail[0].len()..rest.len()].clone()
+    "$before$open$inner$after"
+}
+
+/// `text` without its links to `href`.
+priv fn without_link(text: str, href: str) -> str {
+    let pieces = text.split("<a href=\"$href\"")
+    let out = pieces[0].clone()
+    for i in 1..pieces.len() {
+        let ends = pieces[i].split("</a>")
+        if ends.len() < 2 { return text.clone() }
+        let from = ends[0].len() + 4
+        out.push(pieces[i][from..pieces[i].len()].clone())
+    }
+    out
+}
+
+/// A finished page as this tenant wants it. Everything here was escaped where
+/// it was built, and database content cannot hold these tags.
+pub fn dress(look: Look, document: str, lang: lekhapoth.i18n.Lang, site: str, path: str) -> str {
+    let code = lekhapoth.i18n.Lang.code(lang)
+    let text = between(document, "<header class=\"bar\">", "</header>", header_html(look, lang, site, path))
+    text = between(text, "<footer class=\"foot\">", "</footer>", footer_html(look, lang))
+    if !Look.on(look, "library") { text = without_link(text, "/$code/library") }
+    if !Look.on(look, "registration") { text = without_link(text, "/$code/signup") }
+    let head = ""
+    let version = Look.theme_version(look)
+    if !version.is_empty() { head.push("<link rel=\"stylesheet\" href=\"/assets/theme.css?v=$version\">") }
+    let b = html.Buffer.new()
+    let image = Look.text(look, "brand.share_image")
+    if image.starts_with("https://") { b.void_element("meta", [("property", "og:image"), ("content", image.clone())]) }
+    let description = Look.text(look, "seo.description.$code")
+    if !description.is_empty() && !text.contains("<meta name=\"description\"") {
+        b.void_element("meta", [("name", "description"), ("content", description.clone())])
+    }
+    head.push(b.to_str())
+    text.replace("</head>", "$head</head>")
+}
