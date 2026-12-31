@@ -1,0 +1,34 @@
+namespace lekhapoth.observe
+
+priv fn hit(tenant: str, status: u16) -> Request {
+    Request { tenant: tenant.clone(), route: .Home, status, duration_ms: 3 }
+}
+
+test "a request is one JSON line of metadata" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("log")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let log = Log.new(dir.path(), 100)
+        Log.request(mut log, hit("first", 200), 200)
+        Log.request(mut log, hit("Not A Tenant: a@example.com", 503), 300)
+        assert std.sys.Fs.read_text(Log.path(log))? == """
+            {"ts_ms":200,"level":"info","event":"request","tenant":"first","request_id":"100-1","route":"home","status":200,"duration_ms":3}
+            {"ts_ms":300,"level":"error","event":"request","tenant":"","request_id":"100-2","route":"home","status":503,"duration_ms":3}
+
+            """
+    }
+}
+
+test "a full log rotates and only a few old files are kept" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("log")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let log = Log.rotating_at(dir.path(), 1, 200)
+        for i in 0..10 { Log.request(mut log, hit("t$i", 200), 1) }
+        let path = Log.path(log)
+        assert std.sys.Fs.read_text(path)?.contains("\"t9\"")
+        assert std.sys.Fs.read_text("$path.1")?.contains("\"t8\"")
+        assert std.sys.Fs.read_text("$path.5")?.contains("\"t4\"")
+        assert !std.sys.Fs.exists("$path.6")?
+    }
+}

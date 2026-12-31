@@ -24,19 +24,19 @@ test "each host is answered with its own tenant and an unknown host with nothing
         let registry = lekhapoth.tenant.Registry.open(dir.path())?
         defer lekhapoth.tenant.Registry.close(move registry)
 
-        let first = respond(mut registry, "first.example:8080", "/")
+        let first = respond(mut registry, "first.example:8080", "/").response
         assert first.status == 200
         assert body_of(first)?.contains("&lt;প্রথম&gt;") && !body_of(first)?.contains("Second")
-        assert body_of(respond(mut registry, "second.example", "/healthz"))? == "ok second"
-        assert respond(mut registry, "third.example", "/").status == 404
-        assert respond(mut registry, "third.example", "/healthz").status == 404
-        assert respond(mut registry, "first.example", "/nope").status == 404
+        assert body_of(respond(mut registry, "second.example", "/healthz").response)? == "ok second"
+        assert respond(mut registry, "third.example", "/").response.status == 404
+        assert respond(mut registry, "third.example", "/healthz").response.status == 404
+        assert respond(mut registry, "first.example", "/nope").response.status == 404
 
         // Added and suspended while running: no restart needed.
         lekhapoth.store.create_tenant(mut control, org("third", "Third"), "third.example", 2)?
-        assert respond(mut registry, "third.example", "/").status == 200
+        assert respond(mut registry, "third.example", "/").response.status == 200
         bsqlite.Database.exec(mut control, "UPDATE tenants SET status = 'suspended' WHERE id = 'first'")?
-        assert respond(mut registry, "first.example", "/").status == 503
+        assert respond(mut registry, "first.example", "/").response.status == 503
     }
 }
 
@@ -53,7 +53,32 @@ test "a broken tenant database takes only that tenant down" {
 
         let registry = lekhapoth.tenant.Registry.open(dir.path())?
         defer lekhapoth.tenant.Registry.close(move registry)
-        assert respond(mut registry, "broken.example", "/").status == 503
-        assert respond(mut registry, "fine.example", "/").status == 200
+        assert respond(mut registry, "broken.example", "/").response.status == 503
+        assert respond(mut registry, "fine.example", "/").response.status == 200
+    }
+}
+
+test "the log says which tenant and how it went, and nothing the client sent" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("serve")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let control = lekhapoth.tenant.open_control(dir.path())?
+        defer bsqlite.Database.close(move control)
+        lekhapoth.store.create_tenant(mut control, org("first", "গোপন নাম"), "first.example", 1)?
+
+        let registry = lekhapoth.tenant.Registry.open(dir.path())?
+        let log = lekhapoth.observe.Log.new("${dir.path()}/logs", 1)
+        let app = App.new(move registry, move log)
+        defer App.close(move app)
+        let _ = App.handle(mut app, "first.example", "/")
+        let _ = App.handle(mut app, "first.example", "/reset/secret-token?email=a@example.com")
+        let _ = App.handle(mut app, "secret-host.example", "/")
+
+        let text = std.sys.Fs.read_text(lekhapoth.observe.Log.path(app.log))?
+        assert text.lines().len() == 3
+        assert text.contains("\"tenant\":\"first\"") && text.contains("\"route\":\"unmatched\"")
+        for private in ["secret-token", "example.com", "secret-host", "first.example", "গোপন"] {
+            assert !text.contains(private)
+        }
     }
 }
