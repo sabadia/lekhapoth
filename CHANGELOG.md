@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.9.0](https://github.com/sabadia/lekhapoth/compare/v0.8.0...v0.9.0) (2026-12-31)
+
+
+### Features
+
+* add the content editor, revisions, scheduling and bulk actions ([#109](https://github.com/sabadia/lekhapoth/issues/109)) ([117f5aa](https://github.com/sabadia/lekhapoth/commit/117f5aaf46f80c7e29ade2a5eed13baec573b25a9f19ad24dfc036e6bcd1aef2)), refs [#34](https://github.com/sabadia/lekhapoth/issues/34)
+* add the reports queue, takedown and restore and the audit log ([#108](https://github.com/sabadia/lekhapoth/issues/108)) ([ea47f60](https://github.com/sabadia/lekhapoth/commit/ea47f6065e2c120c3a24fd547d05611f93b8d419992bdc8221fb389c6561943f)), refs [#37](https://github.com/sabadia/lekhapoth/issues/37)
+
+
+### Bug Fixes
+
+* retry the worker's database steps instead of exiting ([#107](https://github.com/sabadia/lekhapoth/issues/107)) ([1be0489](https://github.com/sabadia/lekhapoth/commit/1be04895e1e87aa1b6ec7555016c0ff306704933c07264ee2a5e6a4c8e4d61da)), refs [#106](https://github.com/sabadia/lekhapoth/issues/106)
+
 ## [0.8.0](https://github.com/sabadia/lekhapoth/compare/v0.7.0...v0.8.0) (2026-12-31)
 
 
