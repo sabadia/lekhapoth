@@ -1,0 +1,62 @@
+schema_version: 1
+id: 01a2cc9a-dba0-7f0d-8584-ec320f75a606
+status: draft
+created_at: '2026-12-31T14:57:10Z'
+updated_at: '2026-12-31T14:57:10Z'
+affirmed_at: null
+affirmed_by: null
+author:
+  kind: human
+  name: null
+  tool: null
+goal: Tenant staff manage users and custom roles; nobody grants what they lack and the owner role is set only from the command line
+constraints: []
+rejected: []
+assumptions: []
+falsifier: ''
+evidence: []
+links:
+- path: assets/style.css
+  start_line: null
+  end_line: null
+- path: deploy/README.md
+  start_line: null
+  end_line: null
+- path: domain/permission.blood
+  start_line: null
+  end_line: null
+- path: domain/permission_tests.blood
+  start_line: null
+  end_line: null
+- path: i18n/messages.blood
+  start_line: null
+  end_line: null
+- path: main.blood
+  start_line: null
+  end_line: null
+- path: observe/log.blood
+  start_line: null
+  end_line: null
+- path: store/roles.blood
+  start_line: null
+  end_line: null
+- path: web/admin.blood
+  start_line: null
+  end_line: null
+- path: web/admin_pages.blood
+  start_line: null
+  end_line: null
+- path: web/admin_tests.blood
+  start_line: null
+  end_line: null
+- path: web/route.blood
+  start_line: null
+  end_line: null
+- path: web/server.blood
+  start_line: null
+  end_line: null
+adr: null
+risks: []
+source:
+  kind: flags
+  ref: null

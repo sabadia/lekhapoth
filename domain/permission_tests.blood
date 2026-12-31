@@ -1,0 +1,26 @@
+namespace lekhapoth.domain
+
+priv fn actor(rank: i64, held: Vec<str>) -> Actor {
+    Actor { user_id: "me", rank, permissions: held.clone() }
+}
+
+test "nobody hands out a permission they lack or a role at their own rank" {
+    let boss = actor(80, ["user.role.grant", "content.create"])
+    assert may_manage_role(boss, 60, ["content.create"])
+    assert !may_manage_role(boss, 80, ["content.create"])
+    assert !may_manage_role(boss, 60, ["content.create", "settings.manage"])
+    assert !may_manage_role(actor(90, ["content.create"]), 60, ["content.create"])
+}
+
+test "users at or above the actor, and the actor, are out of reach" {
+    let boss = actor(80, ["user.manage"])
+    assert may_manage_user(boss, "other", 60)
+    assert !may_manage_user(boss, "other", 80)
+    assert !may_manage_user(boss, "me", 0)
+}
+
+test "a reader is not staff and the owner can do everything" {
+    assert !is_staff(actor(10, ["library.manage"]))
+    let roles = system_roles()
+    assert roles[0].name == OWNER_ROLE && roles[0].permissions.len() == permissions().len()
+}

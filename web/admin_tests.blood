@@ -1,0 +1,71 @@
+namespace lekhapoth.web
+
+priv fn admin_form(host: str, path: str, body: str, cookie: str) -> Submission {
+    Submission { host: host.clone(), path: path.clone(), body: body.clone(), cookie: cookie.clone(), origin: "https://$host", client: "203.0.113.5" }
+}
+
+priv fn registered(app: std.sync.Shared<std.sync.Mutex<App>>, host: str, email: str) -> str needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } {
+    let sent = admin_form(host, "/en/signup", "name=N&email=$email&password=long+enough+password", "")
+    let response = submit(app, sent).response
+    let set = (http.Response.header(response, "set-cookie") ?? "").clone()
+    let first = set.split(";")
+    first[0].clone()
+}
+
+priv fn status_of(app: std.sync.Shared<std.sync.Mutex<App>>, host: str, path: str, cookie: str) -> u16 needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } {
+    std.sync.Shared.with_mutex(app, { mut a => respond(mut a, host, path, "", "", cookie).response.status })
+}
+
+test "the admin is for staff of that tenant only, and ranks bound what staff can change" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("admin")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let control = lekhapoth.tenant.open_control(dir.path())?
+        defer bsqlite.Database.close(move control)
+        lekhapoth.store.create_tenant(mut control, org("first", "First"), "first.example", 1)?
+        lekhapoth.store.create_tenant(mut control, org("second", "Second"), "second.example", 1)?
+        let shared = std.sync.Shared.new_mutex<App>(serving(dir.path())?)
+        defer std.sync.Shared.release_mutex_with(move shared, { move a => App.close(move a) })
+
+        let boss = registered(shared, "first.example", "boss%40example.com")
+        let reader = registered(shared, "first.example", "reader%40example.com")
+        let db = lekhapoth.tenant.open_site(dir.path(), "first")?
+        defer bsqlite.Database.close(move db)
+        assert lekhapoth.store.make_owner(mut db, "boss@example.com", 2)?
+        assert !lekhapoth.store.make_owner(mut db, "nobody@example.com", 2)?
+
+        for path in ["/en/admin", "/en/admin/users", "/en/admin/roles"] {
+            assert status_of(shared, "first.example", path, boss) == 200
+            assert status_of(shared, "first.example", path, reader) == 404
+            assert status_of(shared, "first.example", path, "") == 302
+            // A session of one tenant is nobody on another.
+            assert status_of(shared, "second.example", path, boss) == 302
+        }
+
+        let reader_id = (lekhapoth.store.user_by_email(mut db, "reader@example.com")?.map({ move u => u.id.clone() })) ?? ""
+        let boss_id = (lekhapoth.store.user_by_email(mut db, "boss@example.com")?.map({ move u => u.id.clone() })) ?? ""
+        let grant = "action=grant&user=$reader_id&role=system-admin"
+        // Without the permission, and on another tenant, nothing happens.
+        assert admin_submit(shared, admin_form("first.example", "/en/admin/users", grant, reader)).response.status == 404
+        assert admin_submit(shared, admin_form("second.example", "/en/admin/users", grant, boss)).response.status == 404
+        assert lekhapoth.store.actor_of(mut db, reader_id)?.rank == 0
+
+        assert admin_submit(shared, admin_form("first.example", "/en/admin/users", grant, boss)).response.status == 303
+        assert status_of(shared, "first.example", "/en/admin/users", reader) == 200
+        // An admin manages users but not roles, and cannot touch the owner.
+        assert status_of(shared, "first.example", "/en/admin/roles", reader) == 404
+        assert admin_submit(shared, admin_form("first.example", "/en/admin/users", "action=suspend&user=$boss_id", reader)).response.status == 403
+        // The owner role is not given out on the web.
+        assert admin_submit(shared, admin_form("first.example", "/en/admin/users", "action=grant&user=$reader_id&role=system-owner", boss)).response.status == 403
+
+        let made = "action=save&name=Proofreader&rank=30&p_content.update=on"
+        assert admin_submit(shared, admin_form("first.example", "/en/admin/roles", made, boss)).response.status == 303
+        assert lekhapoth.store.all_roles(mut db)?.len() == 6
+        assert admin_submit(shared, admin_form("first.example", "/en/admin/roles", "action=save&name=owner&rank=30", boss)).response.status == 403
+        assert admin_submit(shared, admin_form("first.example", "/en/admin/roles", "action=delete&id=system-member", boss)).response.status == 303
+        assert lekhapoth.store.all_roles(mut db)?.len() == 6
+
+        assert admin_submit(shared, admin_form("first.example", "/en/admin/users", "action=suspend&user=$reader_id", boss)).response.status == 303
+        assert status_of(shared, "first.example", "/en/admin/users", reader) == 302
+    }
+}
