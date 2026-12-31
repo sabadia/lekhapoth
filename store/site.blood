@@ -1,0 +1,314 @@
+namespace lekhapoth.store
+
+/// `site.db`, one per tenant: that tenant's content, users, roles, library,
+/// analytics, audit and settings. Times are Unix milliseconds; ids are UUID
+/// text, so imported rows keep theirs. Migrations are append-only.
+pub fn site_migrations() -> Vec<str> {
+    [
+        """
+        CREATE TABLE users (
+            id TEXT PRIMARY KEY,
+            account_id TEXT UNIQUE,
+            email TEXT NOT NULL UNIQUE CHECK (email = lower(email)),
+            email_verified_at INTEGER,
+            password_hash TEXT,
+            handle TEXT UNIQUE COLLATE NOCASE,
+            display_name TEXT NOT NULL,
+            avatar_asset_id TEXT REFERENCES media_assets(id) ON DELETE SET NULL,
+            bio TEXT,
+            status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'suspended', 'deleted')),
+            locale TEXT NOT NULL DEFAULT 'bn',
+            timezone TEXT NOT NULL DEFAULT 'UTC',
+            preferences TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(preferences)),
+            must_change_password INTEGER NOT NULL DEFAULT 0 CHECK (must_change_password IN (0, 1)),
+            must_change_username INTEGER NOT NULL DEFAULT 0 CHECK (must_change_username IN (0, 1)),
+            last_login_at INTEGER,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL,
+            deleted_at INTEGER
+        ) STRICT;
+        CREATE TABLE roles (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL UNIQUE,
+            rank INTEGER NOT NULL DEFAULT 0,
+            description TEXT,
+            is_system INTEGER NOT NULL DEFAULT 0 CHECK (is_system IN (0, 1))
+        ) STRICT;
+        CREATE TABLE role_permissions (
+            role_id TEXT NOT NULL REFERENCES roles(id) ON DELETE CASCADE,
+            permission TEXT NOT NULL,
+            PRIMARY KEY (role_id, permission)
+        ) STRICT;
+        CREATE TABLE user_roles (
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            role_id TEXT NOT NULL REFERENCES roles(id) ON DELETE CASCADE,
+            granted_at INTEGER NOT NULL,
+            granted_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+            PRIMARY KEY (user_id, role_id)
+        ) STRICT;
+        CREATE TABLE refresh_tokens (
+            id TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            token_hash TEXT NOT NULL UNIQUE,
+            family_id TEXT NOT NULL,
+            parent_id TEXT REFERENCES refresh_tokens(id) ON DELETE SET NULL,
+            client_hash TEXT,
+            device_label TEXT,
+            issued_at INTEGER NOT NULL,
+            expires_at INTEGER NOT NULL,
+            revoked_at INTEGER,
+            revoked_reason TEXT CHECK (revoked_reason IN ('logout', 'rotated', 'reuse_detected', 'password_change', 'admin'))
+        ) STRICT;
+        CREATE INDEX refresh_tokens_user ON refresh_tokens(user_id, expires_at);
+        CREATE INDEX refresh_tokens_family ON refresh_tokens(family_id);
+        CREATE TABLE email_tokens (
+            id TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            purpose TEXT NOT NULL CHECK (purpose IN ('verify_email', 'reset_password', 'change_email', 'delete_account')),
+            token_hash TEXT NOT NULL UNIQUE,
+            payload TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(payload)),
+            expires_at INTEGER NOT NULL,
+            consumed_at INTEGER,
+            created_at INTEGER NOT NULL
+        ) STRICT;
+        CREATE TABLE api_keys (
+            id TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            name TEXT NOT NULL,
+            public_id TEXT NOT NULL UNIQUE,
+            secret_hash TEXT NOT NULL UNIQUE,
+            scopes TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(scopes)),
+            expires_at INTEGER,
+            revoked_at INTEGER,
+            revoked_reason TEXT CHECK (revoked_reason IN ('user', 'admin', 'expired', 'account_deleted', 'system')),
+            last_used_at INTEGER,
+            unlimited_rate_limit INTEGER NOT NULL DEFAULT 0 CHECK (unlimited_rate_limit IN (0, 1)),
+            created_at INTEGER NOT NULL,
+            CHECK ((revoked_at IS NULL) = (revoked_reason IS NULL))
+        ) STRICT;
+
+        CREATE TABLE collections (
+            id TEXT PRIMARY KEY,
+            kind TEXT NOT NULL DEFAULT 'text' CHECK (kind IN ('text', 'video', 'image', 'gallery', 'audio', 'document', 'mixed')),
+            name TEXT NOT NULL,
+            slug TEXT NOT NULL UNIQUE,
+            description TEXT,
+            cover_image_url TEXT,
+            cover_asset_id TEXT REFERENCES media_assets(id) ON DELETE SET NULL,
+            status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'completed')),
+            visibility TEXT NOT NULL DEFAULT 'public' CHECK (visibility IN ('public', 'unlisted', 'private')),
+            content_rating TEXT NOT NULL CHECK (content_rating IN ('safe', 'adult')),
+            language TEXT NOT NULL DEFAULT 'bn' CHECK (language IN ('bn', 'en')),
+            created_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL,
+            deleted_at INTEGER
+        ) STRICT;
+        CREATE TABLE content_items (
+            id TEXT PRIMARY KEY,
+            kind TEXT NOT NULL DEFAULT 'text' CHECK (kind IN ('text', 'video', 'image', 'gallery', 'audio', 'document')),
+            collection_id TEXT NOT NULL REFERENCES collections(id) ON DELETE RESTRICT,
+            title TEXT NOT NULL,
+            slug TEXT NOT NULL UNIQUE,
+            sequence_number INTEGER NOT NULL DEFAULT 0,
+            order_index INTEGER NOT NULL DEFAULT 0,
+            synopsis TEXT NOT NULL DEFAULT '',
+            body TEXT,
+            body_format TEXT NOT NULL DEFAULT 'markdown' CHECK (body_format IN ('markdown', 'html', 'plain')),
+            word_count INTEGER NOT NULL DEFAULT 0,
+            duration_seconds INTEGER,
+            page_count INTEGER,
+            primary_asset_id TEXT REFERENCES media_assets(id) ON DELETE SET NULL,
+            attributes TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(attributes)),
+            status TEXT NOT NULL DEFAULT 'published' CHECK (status IN ('published', 'draft', 'archived')),
+            visibility TEXT NOT NULL DEFAULT 'public' CHECK (visibility IN ('public', 'unlisted', 'private')),
+            content_rating TEXT NOT NULL CHECK (content_rating IN ('safe', 'adult')),
+            language TEXT NOT NULL DEFAULT 'bn' CHECK (language IN ('bn', 'en')),
+            source_path TEXT,
+            content_sha256 TEXT,
+            created_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+            published_at INTEGER NOT NULL,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL,
+            deleted_at INTEGER
+        ) STRICT;
+        CREATE INDEX content_items_feed ON content_items(published_at, id);
+        CREATE INDEX content_items_order ON content_items(collection_id, order_index, slug);
+        CREATE INDEX content_items_updated ON content_items(updated_at, id);
+        CREATE TABLE item_tags (
+            item_id TEXT NOT NULL REFERENCES content_items(id) ON DELETE CASCADE,
+            tag TEXT NOT NULL,
+            position INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (item_id, tag)
+        ) STRICT;
+        CREATE INDEX item_tags_tag ON item_tags(tag);
+        CREATE TABLE tag_aliases (
+            alias TEXT PRIMARY KEY,
+            target TEXT NOT NULL,
+            created_at INTEGER NOT NULL
+        ) STRICT;
+        CREATE TABLE tag_metadata (
+            tag TEXT PRIMARY KEY,
+            description TEXT,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        ) STRICT;
+        CREATE TABLE slug_aliases (
+            kind TEXT NOT NULL CHECK (kind IN ('item', 'collection')),
+            alias TEXT NOT NULL,
+            target_id TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            PRIMARY KEY (kind, alias)
+        ) STRICT;
+        CREATE TABLE content_revisions (
+            id TEXT PRIMARY KEY,
+            content_item_id TEXT NOT NULL REFERENCES content_items(id) ON DELETE CASCADE,
+            title TEXT,
+            body TEXT,
+            synopsis TEXT,
+            tags TEXT CHECK (json_valid(tags)),
+            word_count INTEGER,
+            change_summary TEXT,
+            revised_at INTEGER NOT NULL
+        ) STRICT;
+        CREATE INDEX content_revisions_item ON content_revisions(content_item_id, revised_at);
+        CREATE TABLE media_assets (
+            id TEXT PRIMARY KEY,
+            item_id TEXT REFERENCES content_items(id) ON DELETE CASCADE,
+            parent_asset_id TEXT REFERENCES media_assets(id) ON DELETE CASCADE CHECK (parent_asset_id <> id),
+            role TEXT NOT NULL CHECK (role IN ('original', 'poster', 'thumbnail', 'variant', 'caption', 'cover', 'attachment')),
+            variant_label TEXT,
+            storage_key TEXT NOT NULL UNIQUE,
+            visibility TEXT NOT NULL DEFAULT 'private' CHECK (visibility IN ('public', 'private')),
+            mime_type TEXT NOT NULL,
+            byte_size INTEGER NOT NULL DEFAULT 0,
+            checksum_sha256 TEXT,
+            width INTEGER,
+            height INTEGER,
+            duration_ms INTEGER,
+            page_count INTEGER,
+            status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'uploading', 'processing', 'ready', 'failed', 'orphaned')),
+            process_error TEXT,
+            upload_expires_at INTEGER,
+            created_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL,
+            deleted_at INTEGER
+        ) STRICT;
+        CREATE INDEX media_assets_item ON media_assets(item_id);
+        CREATE INDEX media_assets_parent ON media_assets(parent_asset_id);
+
+        CREATE TABLE user_collections (
+            id TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            system_kind TEXT CHECK (system_kind IN ('favorites', 'watch_later')),
+            name TEXT NOT NULL,
+            slug TEXT NOT NULL,
+            description TEXT,
+            visibility TEXT NOT NULL DEFAULT 'private' CHECK (visibility IN ('private', 'unlisted', 'public')),
+            item_count INTEGER NOT NULL DEFAULT 0,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL,
+            UNIQUE (user_id, slug),
+            UNIQUE (user_id, system_kind)
+        ) STRICT;
+        CREATE TABLE user_collection_items (
+            collection_id TEXT NOT NULL REFERENCES user_collections(id) ON DELETE CASCADE,
+            item_id TEXT NOT NULL REFERENCES content_items(id) ON DELETE CASCADE,
+            position INTEGER NOT NULL DEFAULT 0,
+            note TEXT,
+            added_at INTEGER NOT NULL,
+            PRIMARY KEY (collection_id, item_id)
+        ) STRICT;
+        CREATE TABLE user_history (
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            item_id TEXT NOT NULL REFERENCES content_items(id) ON DELETE CASCADE,
+            progress REAL NOT NULL DEFAULT 0 CHECK (progress >= 0 AND progress <= 1),
+            position_seconds REAL,
+            view_count INTEGER NOT NULL DEFAULT 1,
+            completed_at INTEGER,
+            first_viewed_at INTEGER NOT NULL,
+            last_viewed_at INTEGER NOT NULL,
+            PRIMARY KEY (user_id, item_id)
+        ) STRICT;
+        CREATE INDEX user_history_recent ON user_history(user_id, last_viewed_at);
+        CREATE TABLE reactions (
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            item_id TEXT NOT NULL REFERENCES content_items(id) ON DELETE CASCADE,
+            vote INTEGER CHECK (vote IN (-1, 1)),
+            rating INTEGER CHECK (rating BETWEEN 1 AND 5),
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL,
+            PRIMARY KEY (user_id, item_id)
+        ) STRICT;
+        CREATE TABLE follows (
+            id TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            target_type TEXT NOT NULL CHECK (target_type IN ('collection', 'creator', 'tag')),
+            target_id TEXT,
+            target_value TEXT,
+            created_at INTEGER NOT NULL,
+            CHECK ((target_id IS NULL) <> (target_value IS NULL))
+        ) STRICT;
+        CREATE UNIQUE INDEX follows_id_once ON follows(user_id, target_type, target_id) WHERE target_id IS NOT NULL;
+        CREATE UNIQUE INDEX follows_value_once ON follows(user_id, target_type, target_value) WHERE target_value IS NOT NULL;
+        CREATE TABLE item_stats (
+            item_id TEXT PRIMARY KEY REFERENCES content_items(id) ON DELETE CASCADE,
+            like_count INTEGER NOT NULL DEFAULT 0,
+            dislike_count INTEGER NOT NULL DEFAULT 0,
+            favorite_count INTEGER NOT NULL DEFAULT 0,
+            rating_sum INTEGER NOT NULL DEFAULT 0,
+            rating_count INTEGER NOT NULL DEFAULT 0,
+            view_count INTEGER NOT NULL DEFAULT 0,
+            archived_view_count INTEGER NOT NULL DEFAULT 0,
+            updated_at INTEGER NOT NULL
+        ) STRICT;
+        CREATE TABLE content_view_daily (
+            content_item_id TEXT NOT NULL REFERENCES content_items(id) ON DELETE CASCADE,
+            view_date TEXT NOT NULL,
+            view_count INTEGER NOT NULL DEFAULT 0,
+            complete_count INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (content_item_id, view_date)
+        ) STRICT;
+        CREATE INDEX content_view_daily_date ON content_view_daily(view_date);
+        CREATE TABLE traffic_daily (
+            day TEXT NOT NULL,
+            dimension TEXT NOT NULL CHECK (dimension IN ('referrer', 'device', 'country')),
+            value TEXT NOT NULL,
+            count INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (day, dimension, value)
+        ) STRICT;
+        CREATE TABLE reports (
+            id TEXT PRIMARY KEY,
+            reporter_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+            target_type TEXT NOT NULL CHECK (target_type IN ('item', 'user_collection')),
+            target_id TEXT,
+            reason TEXT NOT NULL CHECK (reason IN ('illegal', 'non_consensual', 'minor', 'copyright', 'spam', 'other')),
+            details TEXT,
+            status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'triaged', 'actioned', 'dismissed')),
+            resolution_note TEXT,
+            resolved_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+            resolved_at INTEGER,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        ) STRICT;
+        CREATE TABLE audit_log (
+            id TEXT PRIMARY KEY,
+            actor TEXT NOT NULL,
+            action TEXT NOT NULL,
+            resource_type TEXT NOT NULL,
+            resource_id TEXT,
+            old_values TEXT CHECK (json_valid(old_values)),
+            new_values TEXT CHECK (json_valid(new_values)),
+            created_at INTEGER NOT NULL
+        ) STRICT;
+        CREATE INDEX audit_log_resource ON audit_log(resource_type, resource_id);
+        CREATE INDEX audit_log_action ON audit_log(action, created_at);
+        CREATE TABLE settings (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL CHECK (json_valid(value)),
+            updated_at INTEGER NOT NULL
+        ) STRICT
+        """,
+    ]
+}

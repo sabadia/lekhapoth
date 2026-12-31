@@ -1,0 +1,26 @@
+namespace lekhapoth.store
+
+// Parameter and cell helpers shared by the repositories.
+
+priv fn text(s: str) -> bsqlite.OwnedVal { .Text(std.bytes.of_str(s)) }
+
+/// Empty text is stored as NULL.
+priv fn optional(s: str) -> bsqlite.OwnedVal {
+    if s.is_empty() { .Null } else { text(s) }
+}
+
+/// A text cell; empty for NULL or another type.
+priv fn column(rows: bsqlite.RowSet, row: u64, at: u64) -> str fails { std.Malformed } {
+    if rows.cell(row, at) is .Some(value) {
+        if value is .Text(bytes) { return std.text.from_utf8_slice(bytes.view_of())? }
+    }
+    ""
+}
+
+/// An integer cell; zero for NULL or another type.
+priv fn number(rows: bsqlite.RowSet, row: u64, at: u64) -> i64 {
+    if rows.cell(row, at) is .Some(value) {
+        if value is .Int(n) { return n }
+    }
+    0
+}
