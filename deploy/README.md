@@ -16,10 +16,10 @@ Needs `curl`, `sqlite3`, `flock` and `sha256sum`.
 
 | Name | Default | |
 |---|---|---|
-| `LEKHAPOTH_BIND` | `127.0.0.1` | The one address to listen on |
+| `LEKHAPOTH_BIND` | `127.0.0.1` | The address to listen on; `0.0.0.0` for every interface |
 | `LEKHAPOTH_PORT` | `8790` | |
 
-If `cloudflared` runs on the host, keep the default and point the tunnel at `http://127.0.0.1:8790`. If it runs in a Docker network, set `LEKHAPOTH_BIND` to that network's gateway (`docker network inspect NAME`) and point the tunnel there. Containers on that network can then reach the server and are trusted to say who the visitor is.
+If `cloudflared` runs on the host, keep the default and point the tunnel at `http://127.0.0.1:8790`. If it runs in a Docker network, set `LEKHAPOTH_BIND` to that network's gateway (`docker network inspect NAME`) and point the tunnel there. Containers on that network can then reach the server and are trusted to say who the visitor is. With `0.0.0.0`, so is every machine that can reach the port: it can dodge the API rate limit by sending its own `CF-Connecting-IP`. Firewall the port if the network is not yours.
 
 ## Updates and rollback
 

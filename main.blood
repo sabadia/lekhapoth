@@ -29,7 +29,7 @@ fn run_serve(data_dir: str, port: u16) -> u8 needs { std.sys.Host } {
     try {
         let bind = std.sys.Env.var("LEKHAPOTH_BIND") ?? "127.0.0.1"
         let .Some(addr) = lekhapoth.web.parse_bind(bind) else {
-            std.sys.Stdio.eprintln("serve: LEKHAPOTH_BIND must be one IPv4 address of this machine")
+            std.sys.Stdio.eprintln("serve: LEKHAPOTH_BIND must be an IPv4 address of this machine, or 0.0.0.0")
             return 2
         }
         let assets = lekhapoth.web.load_assets(std.sys.Env.var("LEKHAPOTH_ASSETS") ?? "assets")?

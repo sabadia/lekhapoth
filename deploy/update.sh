@@ -59,6 +59,8 @@ hosts() {
     [ -f "$root/data/control.db" ] || return 0
     sqlite3 "$root/data/control.db" "SELECT h.hostname FROM hosts h JOIN tenants t ON t.id = h.tenant_id WHERE t.status = 'active' AND h.kind = 'site' ORDER BY h.hostname"
 }
+# Every interface includes loopback.
+[ "$bind" = 0.0.0.0 ] && bind=127.0.0.1
 answers() { curl -fsS -m 5 -o /dev/null -H "Host: $1" "http://$bind:$port/healthz" 2>/dev/null; }
 # Waits for the server, then succeeds only if every host given answers.
 healthy() {

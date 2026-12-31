@@ -1,0 +1,29 @@
+schema_version: 1
+id: 01a2cc74-9359-7d4b-a003-690c187417d1
+status: draft
+created_at: '2026-12-31T14:15:21Z'
+updated_at: '2026-12-31T14:15:21Z'
+affirmed_at: null
+affirmed_by: null
+author:
+  kind: agent
+  name: null
+  tool: claude-code
+goal: The owner reaches the server on every interface and puts the tunnel in front of it
+constraints: []
+rejected: []
+assumptions: []
+falsifier: ''
+evidence: []
+links:
+- path: main.blood
+  start_line: null
+  end_line: null
+- path: web/server.blood
+  start_line: null
+  end_line: null
+adr: null
+risks: []
+source:
+  kind: flags
+  ref: null
