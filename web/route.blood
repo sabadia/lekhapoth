@@ -15,6 +15,9 @@ pub enum Page {
     /// Only ever posted to.
     SignOut,
     Account,
+    Library,
+    /// One of the reader's lists.
+    ReadingList { slug: str },
     /// `about`, `terms` or `privacy`, written by the tenant.
     Text { name: str },
 }
@@ -58,8 +61,13 @@ priv fn page_of(parts: Vec<str>) -> Option<Page> {
         if first == "signup" { return .Some(.SignUp) }
         if first == "signout" { return .Some(.SignOut) }
         if first == "account" { return .Some(.Account) }
+        if first == "library" { return .Some(.Library) }
         if first == "about" || first == "terms" || first == "privacy" { return .Some(.Text { name: first }) }
         return .None
+    }
+    if parts.len() == 3 && first == "library" && parts[1] == "lists" {
+        let .Some(name) = decoded(parts[2]) else { return .None }
+        return .Some(.ReadingList { slug: name })
     }
     if parts.len() != 2 { return .None }
     let .Some(name) = decoded(parts[1]) else { return .None }

@@ -34,6 +34,8 @@ case $(get one.localhost /bn) in *Two*) fail "tenant one shows tenant two" ;; *O
 [ "$(code other.localhost /bn)" = 404 ] || fail "an unknown host was answered"
 "$bin" tenant host "$data" two other.localhost >/dev/null || fail "a second hostname was refused"
 [ "$(get other.localhost /healthz)" = "ok two" ] || fail "the added hostname does not reach its tenant"
+[ "$(code one.localhost /en/library/lists/favorites)" = 302 ] || fail "a signed-out reader is not sent to sign in from a list"
+[ "$(curl -s --max-time 5 -o /dev/null -w '%{http_code}' -H "Host: one.localhost" -H "Origin: http://one.localhost" -d slug=x "http://127.0.0.1:$port/en/library/save")" = 303 ] || fail "a library form is not routed"
 grep -q '"tenant":"two"' "$data/logs/serve.log" || fail "no request was logged"
 ! grep -q 'localhost' "$data/logs/serve.log" || fail "the log holds a hostname"
 echo "smoke: ok"
