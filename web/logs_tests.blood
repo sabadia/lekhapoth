@@ -1,0 +1,38 @@
+namespace lekhapoth.web
+
+test "a tenant's staff see their own log lines and no one else's" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("logs")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let control = lekhapoth.tenant.open_control(dir.path())?
+        defer bsqlite.Database.close(move control)
+        lekhapoth.store.create_tenant(mut control, org("first", "First"), "first.example", 1)?
+        lekhapoth.store.create_tenant(mut control, org("second", "Second"), "second.example", 1)?
+        let shared = std.sync.Shared.new_mutex<App>(serving(dir.path())?)
+        defer std.sync.Shared.release_mutex_with(move shared, { move a => App.close(move a) })
+
+        let boss = registered(shared, "first.example", "boss%40example.com")
+        let reader = registered(shared, "first.example", "reader%40example.com")
+        let db = lekhapoth.tenant.open_site(dir.path(), "first")?
+        defer bsqlite.Database.close(move db)
+        assert lekhapoth.store.make_owner(mut db, "boss@example.com", 2)?
+
+        let logs = "${dir.path()}/seen"
+        let log = lekhapoth.observe.Log.new(logs, 1)
+        lekhapoth.observe.Log.request(mut log, lekhapoth.observe.Request { tenant: "first", route: .Read, status: 500, duration_ms: 7 }, 3_723_000)
+        lekhapoth.observe.Log.request(mut log, lekhapoth.observe.Request { tenant: "second", route: .Tags, status: 200, duration_ms: 1 }, 3_724_000)
+        let jobs = lekhapoth.observe.Log.worker(logs, 1)
+        lekhapoth.observe.Log.job(mut jobs, "first", "send_email", true, 1, 9, 3_725_000)
+
+        let mine = recent(logs, "first", false)
+        assert mine.len() == 2 && mine[0].kind == "send_email" && mine[1].route == "read"
+        assert recent(logs, "first", true).len() == 1
+        let shown = logs_content(.En, mine)
+        assert shown.contains("500 · read") && shown.contains("01:02:03 UTC") && !shown.contains("tags")
+
+        assert status_of(shared, "first.example", "/en/admin/logs", boss) == 200
+        assert status_of(shared, "first.example", "/en/admin/logs", reader) == 404
+        assert status_of(shared, "first.example", "/en/admin/logs", "") == 302
+        assert status_of(shared, "second.example", "/en/admin/logs", boss) == 302
+    }
+}

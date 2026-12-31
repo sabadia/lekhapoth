@@ -89,6 +89,10 @@ pub enum Msg {
     RemoveOffline,
     Admin,
     Users,
+    Logs,
+    AllLines,
+    ErrorsOnly,
+    Failed,
     Moderation,
     OpenReports,
     TakenDown,
@@ -232,6 +236,10 @@ priv fn both(msg: Msg) -> (str, str) {
         .ItemAddress => ("লেখার ঠিকানার শেষ অংশ", "The last part of the item’s address")
         .AuditLog => ("কাজের খতিয়ান", "Audit log")
         .NoEntries => ("এখনও কিছু নথিভুক্ত হয়নি।", "Nothing is recorded yet.")
+        .Logs => ("সার্ভারের লগ", "Logs")
+        .AllLines => ("সব", "All")
+        .ErrorsOnly => ("শুধু ত্রুটি", "Errors only")
+        .Failed => ("ব্যর্থ", "failed")
         .Roles => ("ভূমিকা", "Roles")
         .Suspended => ("স্থগিত", "Suspended")
         .Suspend => ("স্থগিত করুন", "Suspend")
@@ -280,5 +288,5 @@ pub fn tr(lang: Lang, msg: Msg) -> str {
 
 /// Every message, for tests that walk them.
 pub fn all_messages() -> Vec<Msg> {
-    [.Home, .Series, .Tags, .Search, .SkipToContent, .ChangeLanguage, .Words, .Part, .CoverImage, .Published, .PreviousPart, .NextPart, .NoPreviousPart, .LastPart, .MoreLikeThis, .JustPublished, .AllSeries, .SeeAllSeries, .SeeAllTags, .NothingPublished, .PreviousPage, .NextPage, .AllParts, .StartReading, .Status, .Ongoing, .Completed, .Parts, .LastUpdated, .NoPartsInSeries, .NoPartsWithTag, .SearchPlaceholder, .Results, .NoResults, .NotFoundTitle, .NotFoundBody, .BackHome, .RemovedTitle, .RemovedBody, .Privacy, .Terms, .About, .AdultMark, .AgeTitle, .AgeBody, .AgeConfirm, .AgeDecline, .SignIn, .SignUp, .SignOut, .Account, .Email, .Password, .YourName, .BadSignIn, .SignUpRules, .SignUpFailed, .TooManyTries, .NoAccount, .HaveAccount, .DeleteAccount, .DeleteWarning, .ForgotPassword, .SendLink, .LinkSent, .LinkExpired, .NewPassword, .ConfirmEmail, .EmailConfirmed, .NotConfirmed, .SendAgain, .VerifySubject, .VerifyMail, .ResetSubject, .ResetMail, .SaveOffline, .RemoveOffline, .Admin, .Users, .Moderation, .OpenReports, .TakenDown, .TakeDown, .Restore, .Dismiss, .NoReports, .NothingTakenDown, .TakeDownByAddress, .ItemAddress, .AuditLog, .NoEntries, .Roles, .Suspended, .Suspend, .Activate, .Remove, .AddRole, .NewRole, .RoleName, .RoleRank, .Save, .NotAllowed, .Library, .Favorites, .WatchLater, .History, .NewList, .ListName, .DeleteList, .ClearHistory, .MoveUp, .NothingSaved, .Like, .Dislike, .Rating, .Report, .ReportDetails, .ReasonIllegal, .ReasonNonConsensual, .ReasonMinor, .ReasonCopyright, .ReasonSpam, .ReasonOther, .Follow, .Unfollow, .Following]
+    [.Home, .Series, .Tags, .Search, .SkipToContent, .ChangeLanguage, .Words, .Part, .CoverImage, .Published, .PreviousPart, .NextPart, .NoPreviousPart, .LastPart, .MoreLikeThis, .JustPublished, .AllSeries, .SeeAllSeries, .SeeAllTags, .NothingPublished, .PreviousPage, .NextPage, .AllParts, .StartReading, .Status, .Ongoing, .Completed, .Parts, .LastUpdated, .NoPartsInSeries, .NoPartsWithTag, .SearchPlaceholder, .Results, .NoResults, .NotFoundTitle, .NotFoundBody, .BackHome, .RemovedTitle, .RemovedBody, .Privacy, .Terms, .About, .AdultMark, .AgeTitle, .AgeBody, .AgeConfirm, .AgeDecline, .SignIn, .SignUp, .SignOut, .Account, .Email, .Password, .YourName, .BadSignIn, .SignUpRules, .SignUpFailed, .TooManyTries, .NoAccount, .HaveAccount, .DeleteAccount, .DeleteWarning, .ForgotPassword, .SendLink, .LinkSent, .LinkExpired, .NewPassword, .ConfirmEmail, .EmailConfirmed, .NotConfirmed, .SendAgain, .VerifySubject, .VerifyMail, .ResetSubject, .ResetMail, .SaveOffline, .RemoveOffline, .Admin, .Users, .Logs, .AllLines, .ErrorsOnly, .Failed, .Moderation, .OpenReports, .TakenDown, .TakeDown, .Restore, .Dismiss, .NoReports, .NothingTakenDown, .TakeDownByAddress, .ItemAddress, .AuditLog, .NoEntries, .Roles, .Suspended, .Suspend, .Activate, .Remove, .AddRole, .NewRole, .RoleName, .RoleRank, .Save, .NotAllowed, .Library, .Favorites, .WatchLater, .History, .NewList, .ListName, .DeleteList, .ClearHistory, .MoveUp, .NothingSaved, .Like, .Dislike, .Rating, .Report, .ReportDetails, .ReasonIllegal, .ReasonNonConsensual, .ReasonMinor, .ReasonCopyright, .ReasonSpam, .ReasonOther, .Follow, .Unfollow, .Following]
 }

@@ -53,13 +53,21 @@ fn run_serve(data_dir: str, port: u16) -> u8 needs { std.sys.Host, std.tasks.Tas
 }
 
 fn run_worker(data_dir: str) -> u8 needs { std.sys.Host } {
-    try {
-        lekhapoth.worker.run(data_dir)?
-        0
-    } catch {
-        _ => {
-            std.sys.Stdio.eprintln("worker: stopped by a database or input/output error")
-            1
+    let export = lekhapoth.worker.export_config()
+    let fetch = match export {
+        .Some(config) => otel.http.Config.client_fetch_config(config)
+        .None => http.ClientFetchConfig {}
+    }
+    // The client carries only the log export.
+    provide { std.Log.Null, tls.Unaudited, http.DnsLookup, http.ClientFetch(fetch) } {
+        try {
+            lekhapoth.worker.run(data_dir, move export)?
+            0
+        } catch {
+            _ => {
+                std.sys.Stdio.eprintln("worker: stopped by a database or input/output error")
+                1
+            }
         }
     }
 }

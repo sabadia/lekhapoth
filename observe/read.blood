@@ -1,0 +1,123 @@
+namespace lekhapoth.observe
+
+// Reading the log files back, for the admin's viewer and for the export. Only
+// a line whose every word is one this package writes is accepted: anything else
+// in a file is dropped, so nothing but metadata is shown or sent.
+
+/// How much of a file one read takes.
+pub const CHUNK_BYTES: u64 = 65_536
+
+/// One accepted line. A request has a `route`; a job has a `kind`.
+@derive(Eq, Show)
+pub struct Entry {
+    pub ts_ms: i64,
+    /// `info` or `error`.
+    pub level: str,
+    /// `request` or `job`.
+    pub event: str,
+    /// Empty when the line belongs to no tenant.
+    pub tenant: str,
+    pub request_id: str,
+    pub route: str,
+    pub status: u64,
+    pub kind: str,
+    pub attempt: u64,
+    pub duration_ms: u64,
+}
+
+priv const ROUTES: [str; 17] = ["home", "series_list", "series", "read", "tags", "tag", "text", "health", "asset", "redirect", "api", "seo", "search", "auth", "admin", "library", "unmatched"]
+priv const KINDS: [str; 4] = ["cleanup", "erase_account", "send_email", "other"]
+
+priv fn known_route(route: str) -> bool {
+    for i in 0..ROUTES.len() {
+        if ROUTES[i] == route { return true }
+    }
+    false
+}
+
+priv fn known_kind(kind: str) -> bool {
+    for i in 0..KINDS.len() {
+        if KINDS[i] == kind { return true }
+    }
+    false
+}
+
+/// Digits and one dash, as `Log.request` numbers them.
+priv fn numbered(id: str) -> bool {
+    let parts = id.split("-")
+    if parts.len() != 2 { return false }
+    for part in parts {
+        let n: Option<u64> = try std.num.parse_u64(part.clone())
+        if n.is_none() { return false }
+    }
+    true
+}
+
+priv fn sound(level: str, tenant: str) -> bool {
+    (level == "info" || level == "error") && (tenant.is_empty() || lekhapoth.domain.is_tenant_id(tenant))
+}
+
+pub fn parse_line(line: str) -> Option<Entry> {
+    let request: Option<Line> = try std.json.decode<Line>(line)
+    if request is .Some(r) {
+        if r.event != "request" || !sound(r.level, r.tenant) || !known_route(r.route) || !numbered(r.request_id) { return .None }
+        return .Some(Entry { ts_ms: r.ts_ms, level: r.level.clone(), event: "request", tenant: r.tenant.clone(), request_id: r.request_id.clone(), route: r.route.clone(), status: r.status, kind: "", attempt: 0, duration_ms: r.duration_ms })
+    }
+    let job: Option<JobLine> = try std.json.decode<JobLine>(line)
+    let .Some(j) = job else { return .None }
+    if j.event != "job" || !sound(j.level, j.tenant) || !known_kind(j.kind) { return .None }
+    .Some(Entry { ts_ms: j.ts_ms, level: j.level.clone(), event: "job", tenant: j.tenant.clone(), request_id: "", route: "", status: 0, kind: j.kind.clone(), attempt: j.attempt, duration_ms: j.duration_ms })
+}
+
+/// The accepted lines of a piece of a log file, in file order.
+pub fn parse(text: str) -> Vec<Entry> {
+    let out: Vec<Entry> = []
+    for line in text.split("\n") {
+        if parse_line(line.clone()) is .Some(entry) { out.push(entry) }
+    }
+    out
+}
+
+pub fn file_size(path: str) -> u64 needs { std.sys.Fs } {
+    let found: Option<std.sys.Stat> = try std.sys.Fs.stat(path)
+    match found {
+        .Some(s) => s.len
+        .None => 0
+    }
+}
+
+priv fn read_range(path: str, at: u64, len: u64) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let fd = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let into = std.bytes.Bytes.new()
+    let _ = std.sys.Fs.read_at(fd, at, len, mut into)?
+    into.to_str()?
+}
+
+/// The whole lines that start at `offset`, and where the next read starts.
+/// A missing or unreadable file gives nothing and leaves the offset.
+pub fn lines_from(path: str, offset: u64) -> (str, u64) needs { std.sys.Fs } {
+    let read: Option<str> = try read_range(path, offset, CHUNK_BYTES)
+    let .Some(text) = read else { return ("", offset) }
+    let split = text.split("\n")
+    // The last piece has no newline yet: it is read again next time.
+    let rest = split[split.len() - 1].len()
+    if rest == text.len() {
+        // A line longer than a chunk is no line of ours.
+        return ("", if rest >= CHUNK_BYTES { offset + rest } else { offset })
+    }
+    let whole = text.len() - rest
+    (text[0..whole].clone(), offset + whole)
+}
+
+/// The newest whole lines of a file.
+pub fn tail(path: str, bytes: u64) -> str needs { std.sys.Fs } {
+    let size = file_size(path)
+    let from = if size > bytes { size - bytes } else { 0 }
+    let read: Option<str> = try read_range(path, from, bytes)
+    let .Some(text) = read else { return "" }
+    if from == 0 { return text }
+    // The first piece is the end of a line.
+    let cut = text.split("\n")[0].len() + 1
+    if cut >= text.len() { "" } else { text[cut..text.len()].clone() }
+}
