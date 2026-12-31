@@ -50,7 +50,7 @@ jobs:
       - run: blood test --release
       - run: blood build lekhapoth.main -o "$RUNNER_TEMP/lekhapoth"
       - name: Smoke test
-        run: '"$RUNNER_TEMP/lekhapoth"'
+        run: '"$RUNNER_TEMP/lekhapoth" version'
 
   # The one required check: everything above must have succeeded.
   gate:

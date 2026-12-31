@@ -12,4 +12,5 @@ Needs Blood 0.0.28 and Clang 16+.
 blood check
 blood test
 blood build lekhapoth.main -o lekhapoth
+./lekhapoth version
 ```
