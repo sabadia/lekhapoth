@@ -1,0 +1,26 @@
+schema_version: 1
+id: 01a2cbba-c6a2-7754-a4be-e9c1c60227de
+status: draft
+created_at: '2026-12-31T10:52:25Z'
+updated_at: '2026-12-31T10:52:25Z'
+affirmed_at: null
+affirmed_by: null
+author:
+  kind: agent
+  name: null
+  tool: claude-code
+goal: Record what Blood can and cannot do on the production hardware before building the tenant core
+constraints: []
+rejected: []
+assumptions: []
+falsifier: ''
+evidence: []
+links:
+- path: docs/spike-phase1.md
+  start_line: null
+  end_line: null
+adr: null
+risks: []
+source:
+  kind: flags
+  ref: null
