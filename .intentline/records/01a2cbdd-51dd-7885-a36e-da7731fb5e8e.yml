@@ -1,0 +1,29 @@
+schema_version: 1
+id: 01a2cbdd-51dd-7885-a36e-da7731fb5e8e
+status: draft
+created_at: '2026-12-31T11:30:08Z'
+updated_at: '2026-12-31T11:30:08Z'
+affirmed_at: null
+affirmed_by: null
+author:
+  kind: agent
+  name: null
+  tool: claude-code
+goal: Move the old site's data into one tenant without loss or partial imports
+constraints: []
+rejected: []
+assumptions: []
+falsifier: An import succeeds but a row or body differs from the source, or a failed import leaves data behind
+evidence: []
+links:
+- path: store/import.blood
+  start_line: null
+  end_line: null
+- path: scripts/migrate/export_pg.sql
+  start_line: null
+  end_line: null
+adr: null
+risks: []
+source:
+  kind: flags
+  ref: null

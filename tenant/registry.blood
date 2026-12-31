@@ -30,7 +30,7 @@ pub fn open_control(data_dir: str) -> bsqlite.Database needs { std.sys.Fs, std.s
     db
 }
 
-fn open_site(data_dir: str, id: str) -> bsqlite.Database needs { std.sys.Fs, std.sys.Random } fails { bsqlite.Error, std.os.Errno, std.sys.IoError, lekhapoth.store.SchemaTooNew } {
+pub fn open_site(data_dir: str, id: str) -> bsqlite.Database needs { std.sys.Fs, std.sys.Random } fails { bsqlite.Error, std.os.Errno, std.sys.IoError, lekhapoth.store.SchemaTooNew } {
     let dir = site_dir(data_dir, id)
     std.sys.Fs.make_dir_all(dir)?
     let db = lekhapoth.store.open("$dir/site.db")?
