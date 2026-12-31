@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.4.0](https://github.com/sabadia/lekhapoth/compare/v0.3.0...v0.4.0) (2026-12-31)
+
+
+### Features
+
+* add metadata, sitemap, feed and robots per tenant ([#83](https://github.com/sabadia/lekhapoth/issues/83)) ([e963dfe](https://github.com/sabadia/lekhapoth/commit/e963dfe7d12084f146ad7aa07690dc397df243cb7b621e734d7ca82ceb708a18)), refs [#25](https://github.com/sabadia/lekhapoth/issues/25)
+* add the self-updating deploy unit with backup and rollback ([#85](https://github.com/sabadia/lekhapoth/issues/85)) ([a8f3587](https://github.com/sabadia/lekhapoth/commit/a8f358738968cf8d45a93c9003de297b850e571ddc149c9302be40066a8c4c32)), refs [#27](https://github.com/sabadia/lekhapoth/issues/27)
+
 ## [0.3.0](https://github.com/sabadia/lekhapoth/compare/v0.2.0...v0.3.0) (2026-12-31)
 
 
