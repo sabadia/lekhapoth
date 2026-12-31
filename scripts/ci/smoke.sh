@@ -31,6 +31,8 @@ done
 [ "$(get two.localhost /healthz)" = "ok two" ] || fail "two.localhost is not tenant two"
 [ "$(code one.localhost /)" = 302 ] || fail "the root does not redirect"
 [ "$(code one.localhost /assets/style.css)" = 200 ] || fail "the stylesheet is missing"
+# A flex or grid `main` lays every page out sideways.
+! get one.localhost /assets/style.css | grep -E '(^|[, ])main[ ,][^{]*\{[^}]*display: *(flex|grid)' >/dev/null || fail "main is not a block"
 case $(get one.localhost /bn) in *Two*) fail "tenant one shows tenant two" ;; *One*) ;; *) fail "tenant one has no name" ;; esac
 [ "$(code other.localhost /bn)" = 404 ] || fail "an unknown host was answered"
 "$bin" tenant host "$data" two other.localhost >/dev/null || fail "a second hostname was refused"
