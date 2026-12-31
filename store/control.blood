@@ -78,17 +78,6 @@ priv fn stored_rating(code: str) -> lekhapoth.domain.Rating {
     lekhapoth.domain.parse_rating(code) ?? .Adult
 }
 
-priv fn text(s: str) -> bsqlite.OwnedVal { .Text(std.bytes.of_str(s)) }
-
-priv fn column(rows: bsqlite.RowSet, row: u64, at: u64) -> str fails { std.Malformed } {
-    if rows.cell(row, at) is .Some(value) {
-        if value is .Text(bytes) {
-            return std.text.from_utf8_slice(bytes.view_of())?
-        }
-    }
-    ""
-}
-
 priv fn exists(mut db: bsqlite.Database, sql: str, value: str) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
     let params: Vec<bsqlite.OwnedVal> = [text(value)]
     !bsqlite.Database.query_params(mut db, sql, params.view_of())?.is_empty()

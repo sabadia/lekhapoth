@@ -1,0 +1,29 @@
+schema_version: 1
+id: 01a2cbcb-ac42-7cbc-ad21-b29e5457dc54
+status: draft
+created_at: '2026-12-31T11:10:52Z'
+updated_at: '2026-12-31T11:10:52Z'
+affirmed_at: null
+affirmed_by: null
+author:
+  kind: agent
+  name: null
+  tool: claude-code
+goal: Keep each tenant's content in its own database and show readers only published, public-enough items; general tenants never hold adult content
+constraints: []
+rejected: []
+assumptions: []
+falsifier: A draft, private, scheduled or removed item is returned to a reader, or a general tenant stores an adult item
+evidence: []
+links:
+- path: store/content.blood
+  start_line: null
+  end_line: null
+- path: store/site.blood
+  start_line: null
+  end_line: null
+adr: null
+risks: []
+source:
+  kind: flags
+  ref: null

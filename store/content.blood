@@ -1,0 +1,120 @@
+namespace lekhapoth.store
+
+/// A general tenant holds no adult content.
+@derive(Copy, Eq, Show)
+pub struct AdultRefused {}
+
+@derive(Eq, Show)
+pub struct Collection {
+    pub id: str,
+    pub name: str,
+    pub slug: str,
+    pub description: str,
+    pub visibility: str,
+    pub adult: bool,
+    pub language: str,
+}
+
+@derive(Eq, Show)
+pub struct Item {
+    pub id: str,
+    pub collection_id: str,
+    pub title: str,
+    pub slug: str,
+    pub order_index: i64,
+    pub synopsis: str,
+    pub body: str,
+    pub body_format: str,
+    pub word_count: i64,
+    pub status: str,
+    pub visibility: str,
+    pub adult: bool,
+    pub language: str,
+    pub published_at: i64,
+}
+
+priv fn rating_code(adult: bool) -> str { if adult { "adult" } else { "safe" } }
+
+priv fn check_rating(tenant: lekhapoth.domain.Rating, adult: bool) fails { AdultRefused } {
+    if adult && tenant == .General { fail AdultRefused {} }
+}
+
+/// Inserts or updates a collection by id.
+pub fn save_collection(mut db: bsqlite.Database, tenant: lekhapoth.domain.Rating, c: Collection, now_ms: i64) needs { std.sys.Fs } fails { bsqlite.Error, AdultRefused } {
+    check_rating(tenant, c.adult)?
+    let params: Vec<bsqlite.OwnedVal> = [
+        text(c.id), text(c.name), text(c.slug), optional(c.description), text(c.visibility),
+        text(rating_code(c.adult)), text(c.language), .Int(now_ms), .Int(now_ms),
+    ]
+    let _ = bsqlite.Database.exec_params(mut db, """
+        INSERT INTO collections (id, name, slug, description, visibility, content_rating, language, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT (id) DO UPDATE SET name = excluded.name, slug = excluded.slug, description = excluded.description,
+            visibility = excluded.visibility, content_rating = excluded.content_rating, language = excluded.language,
+            updated_at = excluded.updated_at
+        """, params.view_of())?
+}
+
+/// Inserts or updates an item by id.
+pub fn save_item(mut db: bsqlite.Database, tenant: lekhapoth.domain.Rating, item: Item, now_ms: i64) needs { std.sys.Fs } fails { bsqlite.Error, AdultRefused } {
+    check_rating(tenant, item.adult)?
+    let params: Vec<bsqlite.OwnedVal> = [
+        text(item.id), text(item.collection_id), text(item.title), text(item.slug), .Int(item.order_index),
+        text(item.synopsis), optional(item.body), text(item.body_format), .Int(item.word_count), text(item.status),
+        text(item.visibility), text(rating_code(item.adult)), text(item.language), .Int(item.published_at),
+        .Int(now_ms), .Int(now_ms),
+    ]
+    let _ = bsqlite.Database.exec_params(mut db, """
+        INSERT INTO content_items (id, collection_id, title, slug, order_index, synopsis, body, body_format, word_count,
+            status, visibility, content_rating, language, published_at, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT (id) DO UPDATE SET collection_id = excluded.collection_id, title = excluded.title, slug = excluded.slug,
+            order_index = excluded.order_index, synopsis = excluded.synopsis, body = excluded.body,
+            body_format = excluded.body_format, word_count = excluded.word_count, status = excluded.status,
+            visibility = excluded.visibility, content_rating = excluded.content_rating, language = excluded.language,
+            published_at = excluded.published_at, updated_at = excluded.updated_at
+        """, params.view_of())?
+}
+
+priv fn read_item(rows: bsqlite.RowSet, row: u64) -> Item fails { std.Malformed } {
+    Item {
+        id: column(rows, row, 0)?,
+        collection_id: column(rows, row, 1)?,
+        title: column(rows, row, 2)?,
+        slug: column(rows, row, 3)?,
+        order_index: number(rows, row, 4),
+        synopsis: column(rows, row, 5)?,
+        body: column(rows, row, 6)?,
+        body_format: column(rows, row, 7)?,
+        word_count: number(rows, row, 8),
+        status: column(rows, row, 9)?,
+        visibility: column(rows, row, 10)?,
+        adult: column(rows, row, 11)? != "safe",
+        language: column(rows, row, 12)?,
+        published_at: number(rows, row, 13),
+    }
+}
+
+/// What a reader may open by its address: published, due, not taken down, and
+/// not private, in a collection that is not private or removed either.
+priv const READABLE: str = "i.deleted_at IS NULL AND c.deleted_at IS NULL AND i.status = 'published' AND i.published_at <= ?1 AND i.visibility <> 'private' AND c.visibility <> 'private'"
+
+priv const ITEM_COLUMNS: str = "i.id, i.collection_id, i.title, i.slug, i.order_index, i.synopsis, i.body, i.body_format, i.word_count, i.status, i.visibility, i.content_rating, i.language, i.published_at"
+
+pub fn readable_item(mut db: bsqlite.Database, slug: str, now_ms: i64) -> Option<Item> needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let params: Vec<bsqlite.OwnedVal> = [.Int(now_ms), text(slug)]
+    let rows = bsqlite.Database.query_params(mut db, "SELECT $ITEM_COLUMNS FROM content_items i JOIN collections c ON c.id = i.collection_id WHERE $READABLE AND i.slug = ?2", params.view_of())?
+    if rows.is_empty() { return .None }
+    .Some(read_item(rows, 0)?)
+}
+
+/// The newest readable items that are also listed: unlisted ones are reachable
+/// only by address. Bodies are left out.
+pub fn latest_items(mut db: bsqlite.Database, now_ms: i64, limit: u64) -> Vec<Item> needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let params: Vec<bsqlite.OwnedVal> = [.Int(now_ms), .Int(std.num.min(limit, 100).to_i64())]
+    let listed = ITEM_COLUMNS.replace("i.body,", "NULL,")
+    let rows = bsqlite.Database.query_params(mut db, "SELECT $listed FROM content_items i JOIN collections c ON c.id = i.collection_id WHERE $READABLE AND i.visibility = 'public' AND c.visibility = 'public' ORDER BY i.published_at DESC, i.id DESC LIMIT ?2", params.view_of())?
+    let out: Vec<Item> = []
+    for row in 0..rows.len() { out.push(read_item(rows, row)?) }
+    out
+}

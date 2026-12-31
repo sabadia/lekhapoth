@@ -1,0 +1,105 @@
+namespace lekhapoth.store
+
+priv fn shelf(id: str, visibility: str, adult: bool) -> Collection {
+    Collection { id: id.clone(), name: "সিরিজ $id", slug: "series-$id", description: "", visibility: visibility.clone(), adult, language: "bn" }
+}
+
+priv fn story(id: str, shelf_id: str, status: str, visibility: str, published_at: i64) -> Item {
+    Item {
+        id: id.clone(), collection_id: shelf_id.clone(), title: "গল্প $id", slug: "golpo-$id", order_index: 1,
+        synopsis: "সারাংশ", body: "প্রথম অনুচ্ছেদ\n\n'quote'; DROP TABLE users;", body_format: "markdown",
+        word_count: 3, status: status.clone(), visibility: visibility.clone(), adult: false, language: "bn", published_at,
+    }
+}
+
+test "only published, due and non-private items are readable, and only public ones listed" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("site")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let db = open("${dir.path()}/site.db")?
+        defer bsqlite.Database.close(move db)
+        migrate(mut db, site_migrations().view_of())?
+        save_collection(mut db, .General, shelf("open", "public", false), 1)?
+        save_collection(mut db, .General, shelf("hidden", "private", false), 1)?
+        save_item(mut db, .General, story("shown", "open", "published", "public", 10), 1)?
+        save_item(mut db, .General, story("unlisted", "open", "published", "unlisted", 20), 1)?
+        save_item(mut db, .General, story("draft", "open", "draft", "public", 10), 1)?
+        save_item(mut db, .General, story("private", "open", "published", "private", 10), 1)?
+        save_item(mut db, .General, story("later", "open", "published", "public", 900), 1)?
+        save_item(mut db, .General, story("buried", "hidden", "published", "public", 10), 1)?
+        save_collection(mut db, .General, shelf("quiet", "unlisted", false), 1)?
+        save_item(mut db, .General, story("quietly", "quiet", "published", "public", 30), 1)?
+        assert readable_item(mut db, "golpo-quietly", 100)?.is_some()
+
+        assert readable_item(mut db, "golpo-shown", 100)? == .Some(story("shown", "open", "published", "public", 10))
+        assert readable_item(mut db, "golpo-unlisted", 100)?.is_some()
+        for slug in ["golpo-draft", "golpo-private", "golpo-later", "golpo-buried", "golpo-none"] {
+            assert readable_item(mut db, slug, 100)?.is_none()
+        }
+        assert readable_item(mut db, "golpo-later", 900)?.is_some()
+
+        let latest = latest_items(mut db, 100, 10)?
+        assert latest.len() == 1 && latest[0].slug == "golpo-shown" && latest[0].body == ""
+
+        bsqlite.Database.exec(mut db, "UPDATE collections SET deleted_at = 5 WHERE id = 'quiet'")?
+        assert readable_item(mut db, "golpo-quietly", 100)?.is_none()
+
+        bsqlite.Database.exec(mut db, "UPDATE content_items SET deleted_at = 5 WHERE id = 'shown'")?
+        assert readable_item(mut db, "golpo-shown", 100)?.is_none()
+    }
+}
+
+test "saving again updates the row" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("site")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let db = open("${dir.path()}/site.db")?
+        defer bsqlite.Database.close(move db)
+        migrate(mut db, site_migrations().view_of())?
+        save_collection(mut db, .Adult, shelf("a", "public", true), 1)?
+        save_item(mut db, .Adult, story("one", "a", "draft", "public", 10), 1)?
+        save_item(mut db, .Adult, story("one", "a", "published", "public", 10), 2)?
+        assert readable_item(mut db, "golpo-one", 100)?.is_some()
+    }
+}
+
+test "a general tenant refuses adult content" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("site")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let db = open("${dir.path()}/site.db")?
+        defer bsqlite.Database.close(move db)
+        migrate(mut db, site_migrations().view_of())?
+        let refused: Option<()> = try save_collection(mut db, .General, shelf("a", "public", true), 1)
+        assert refused.is_none()
+        save_collection(mut db, .General, shelf("b", "public", false), 1)?
+        let item = story("x", "b", "published", "public", 10)
+        item.adult = true
+        let refused_item: Option<()> = try save_item(mut db, .General, item, 1)
+        assert refused_item.is_none()
+        assert bsqlite.Database.query(mut db, "SELECT id FROM content_items")?.is_empty()
+    }
+}
+
+test "a target can be followed only once, and must be one thing" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("site")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let db = open("${dir.path()}/site.db")?
+        defer bsqlite.Database.close(move db)
+        migrate(mut db, site_migrations().view_of())?
+        bsqlite.Database.exec(mut db, "INSERT INTO users (id, email, display_name, created_at, updated_at) VALUES ('u', 'a@example.com', 'n', 1, 1)")?
+        bsqlite.Database.exec(mut db, "INSERT INTO follows VALUES ('1', 'u', 'tag', NULL, 'নদী', 1)")?
+        bsqlite.Database.exec(mut db, "INSERT INTO follows VALUES ('2', 'u', 'creator', 'x', NULL, 1)")?
+        for bad in [
+            "INSERT INTO follows VALUES ('3', 'u', 'tag', NULL, 'নদী', 2)",
+            "INSERT INTO follows VALUES ('4', 'u', 'creator', 'x', NULL, 2)",
+            "INSERT INTO follows VALUES ('5', 'u', 'tag', 'x', 'y', 2)",
+            "INSERT INTO follows VALUES ('6', 'u', 'tag', NULL, NULL, 2)",
+            "INSERT INTO follows VALUES ('7', 'nobody', 'tag', NULL, 'z', 2)",
+        ] {
+            let refused: Option<bsqlite.Outcome> = try bsqlite.Database.exec(mut db, bad)
+            assert refused.is_none()
+        }
+    }
+}
