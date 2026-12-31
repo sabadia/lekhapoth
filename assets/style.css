@@ -77,3 +77,4 @@ h2 { font-size: 1.25rem; margin-top: 2rem; }
 .inline { display: inline-flex; gap: 0.5rem; margin-right: 0.5rem; }
 .account fieldset { border: 1px solid var(--border); border-radius: var(--radius); display: grid; gap: 0.25rem; }
 .account label.tick { display: flex; gap: 0.5rem; align-items: center; }
+.actions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin: 1.5rem 0; }
