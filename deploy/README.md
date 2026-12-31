@@ -36,3 +36,15 @@ registration off with the setting `feature.registration` = `false` (no screen
 for it yet). Two passwords are checked at a time, on their own threads, so
 pages keep being served meanwhile. A sign-in costs ten tries of the
 per-visitor budget, and each address has its own budget as well.
+
+## Admin
+
+Register on the tenant's own site, then on the server:
+
+```sh
+~/lekhapoth/current/lekhapoth user owner ~/lekhapoth/data ID you@example.org
+```
+
+The admin is at `/bn/admin` and `/en/admin`. An owner can give others a role
+below their own; a role never carries a permission its maker lacks, and the
+owner role can only be given from the command line.
