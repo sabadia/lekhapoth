@@ -96,3 +96,7 @@ h2 { font-size: 1.25rem; margin-top: 2rem; }
 .editor textarea { width: 100%; box-sizing: border-box; resize: vertical; }
 .editor select { max-width: 100%; }
 .preview { border: 1px dashed var(--border); border-radius: var(--radius); padding: 0 1rem; margin-bottom: 1.5rem; overflow-wrap: anywhere; }
+
+/* The admin's settings forms. */
+.account.wide { max-width: 40rem; margin-bottom: 2rem; }
+.account textarea { width: 100%; resize: vertical; }

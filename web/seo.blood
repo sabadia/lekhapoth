@@ -26,22 +26,22 @@ priv fn day_of(unix_ms: i64) -> std.time.Date {
     std.time.civil_from_days(std.num.clamp(unix_ms / 86_400_000, 0, 2_900_000))
 }
 
-priv fn url_entry(mut out: str, origin: str, path: str, modified_at: i64) {
-    for code in ["bn", "en"] {
+priv fn url_entry(mut out: str, origin: str, path: str, modified_at: i64, codes: Vec<str>) {
+    for code in codes {
         out.push("<url><loc>${xml("$origin/$code$path")}</loc>")
         if modified_at > 0 { out.push("<lastmod>${std.time.format_date(day_of(modified_at))}</lastmod>") }
-        for other in ["bn", "en"] {
+        for other in codes {
             out.push("<xhtml:link rel=\"alternate\" hreflang=\"$other\" href=\"${xml("$origin/$other$path")}\"/>")
         }
         out.push("</url>\n")
     }
 }
 
-pub fn sitemap(origin: str, addresses: Vec<lekhapoth.store.Address>) -> str {
+pub fn sitemap(origin: str, addresses: Vec<lekhapoth.store.Address>, codes: Vec<str> = ["bn", "en"]) -> str {
     let out = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\" xmlns:xhtml=\"http://www.w3.org/1999/xhtml\">\n"
-    for path in ["", "/series", "/tags"] { url_entry(mut out, origin, path, 0) }
+    for path in ["", "/series", "/tags"] { url_entry(mut out, origin, path, 0, codes) }
     for i in 0..addresses.len() {
-        url_entry(mut out, origin, "/${addresses[i].kind}/${encoded(addresses[i].slug)}", addresses[i].modified_at)
+        url_entry(mut out, origin, "/${addresses[i].kind}/${encoded(addresses[i].slug)}", addresses[i].modified_at, codes)
     }
     out.push("</urlset>\n")
     out
@@ -73,14 +73,14 @@ pub fn feed(origin: str, site: str, lang: str, items: Vec<lekhapoth.store.Item>)
 }
 
 /// The tags every page carries, whatever it shows. `path` is after the language.
-pub fn address_head(origin: str, lang: lekhapoth.i18n.Lang, path: str, site: str, adult: bool, indexed: bool) -> str {
+pub fn address_head(origin: str, lang: lekhapoth.i18n.Lang, path: str, site: str, adult: bool, indexed: bool, codes: Vec<str> = ["bn", "en"]) -> str {
     let b = html.Buffer.new()
     let code = lekhapoth.i18n.Lang.code(lang)
     if !indexed {
         b.void_element("meta", [("name", "robots"), ("content", "noindex, follow")])
     } else {
         b.void_element("link", [("rel", "canonical"), ("href", "$origin/$code$path")])
-        for other in ["bn", "en"] {
+        for other in codes {
             b.void_element("link", [("rel", "alternate"), ("hreflang", other.clone()), ("href", "$origin/$other$path")])
         }
         b.void_element("meta", [("property", "og:url"), ("content", "$origin/$code$path")])

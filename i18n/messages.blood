@@ -89,6 +89,18 @@ pub enum Msg {
     RemoveOffline,
     Admin,
     Users,
+    Moderation,
+    OpenReports,
+    TakenDown,
+    TakeDown,
+    Restore,
+    Dismiss,
+    NoReports,
+    NothingTakenDown,
+    TakeDownByAddress,
+    ItemAddress,
+    AuditLog,
+    NoEntries,
     Roles,
     Suspended,
     Suspend,
@@ -143,8 +155,6 @@ pub enum Msg {
     AdultContent,
     LanguageField,
     Preview,
-    TakeDown,
-    Restore,
     Revisions,
     Revert,
     NoRevisions,
@@ -166,6 +176,34 @@ pub enum Msg {
     AdultNotAllowed,
     BadDate,
     NothingHere,
+    Features,
+    Branding,
+    Navigation,
+    HomePage,
+    Pages,
+    Registration,
+    Reactions,
+    Reports,
+    OfflineReading,
+    SiteName,
+    Colour,
+    DarkColour,
+    Font,
+    FontBundled,
+    FontSystem,
+    ShareImage,
+    SiteDescription,
+    Languages,
+    BothLanguages,
+    DefaultLanguage,
+    AsRegistered,
+    MenuHelp,
+    IntroText,
+    SectionOrder,
+    LatestSection,
+    PageHelp,
+    NotSaved,
+    LogoLater,
 }
 
 /// `(Bangla, English)`.
@@ -250,6 +288,18 @@ priv fn both(msg: Msg) -> (str, str) {
         .RemoveOffline => ("অফলাইন থেকে সরান", "Remove offline copy")
         .Admin => ("পরিচালনা", "Admin")
         .Users => ("ব্যবহারকারী", "Users")
+        .Moderation => ("পর্যবেক্ষণ", "Moderation")
+        .OpenReports => ("অপেক্ষমাণ অভিযোগ", "Open reports")
+        .TakenDown => ("সরিয়ে নেওয়া লেখা", "Taken down")
+        .TakeDown => ("সরিয়ে নিন", "Take down")
+        .Restore => ("ফিরিয়ে আনুন", "Restore")
+        .Dismiss => ("বাতিল করুন", "Dismiss")
+        .NoReports => ("কোনো অভিযোগ অপেক্ষায় নেই।", "No reports are waiting.")
+        .NothingTakenDown => ("কোনো লেখা সরানো হয়নি।", "Nothing has been taken down.")
+        .TakeDownByAddress => ("ঠিকানা দিয়ে সরান", "Take down by address")
+        .ItemAddress => ("লেখার ঠিকানার শেষ অংশ", "The last part of the item’s address")
+        .AuditLog => ("কাজের খতিয়ান", "Audit log")
+        .NoEntries => ("এখনও কিছু নথিভুক্ত হয়নি।", "Nothing is recorded yet.")
         .Roles => ("ভূমিকা", "Roles")
         .Suspended => ("স্থগিত", "Suspended")
         .Suspend => ("স্থগিত করুন", "Suspend")
@@ -304,8 +354,6 @@ priv fn both(msg: Msg) -> (str, str) {
         .AdultContent => ("প্রাপ্তবয়স্কদের লেখা", "Adult content")
         .LanguageField => ("ভাষা", "Language")
         .Preview => ("প্রাকদর্শন", "Preview")
-        .TakeDown => ("সরিয়ে ফেলুন", "Take down")
-        .Restore => ("ফিরিয়ে আনুন", "Restore")
         .Revisions => ("আগের সংস্করণ", "Revisions")
         .Revert => ("এই সংস্করণে ফিরুন", "Revert to this")
         .NoRevisions => ("কোনো আগের সংস্করণ নেই।", "No earlier revisions.")
@@ -327,6 +375,34 @@ priv fn both(msg: Msg) -> (str, str) {
         .AdultNotAllowed => ("এই সাইট সবার জন্য, তাই প্রাপ্তবয়স্কদের লেখা রাখা যাবে না।", "This site is for a general audience and cannot hold adult content.")
         .BadDate => ("প্রকাশের সময়টি ঠিক নয়।", "The publishing time is not valid.")
         .NothingHere => ("কিছু নেই।", "Nothing here.")
+        .Features => ("সুবিধাসমূহ", "Features")
+        .Branding => ("ব্র্যান্ডিং", "Branding")
+        .Navigation => ("মেনু", "Menu")
+        .HomePage => ("হোম পেজ", "Home page")
+        .Pages => ("পাতাসমূহ", "Pages")
+        .Registration => ("নতুন নিবন্ধন", "Registration")
+        .Reactions => ("প্রতিক্রিয়া ও রেটিং", "Reactions and ratings")
+        .Reports => ("অভিযোগ", "Reports")
+        .OfflineReading => ("অফলাইনে পড়া", "Offline reading")
+        .SiteName => ("সাইটের নাম", "Site name")
+        .Colour => ("মূল রং (#rrggbb, খালি রাখলে আগের মতো)", "Main colour (#rrggbb, empty for the default)")
+        .DarkColour => ("ডার্ক মোডের রং (#rrggbb)", "Colour in dark mode (#rrggbb)")
+        .Font => ("ফন্ট", "Font")
+        .FontBundled => ("সাইটের ফন্ট", "The site font")
+        .FontSystem => ("ডিভাইসের ফন্ট", "The device font")
+        .ShareImage => ("শেয়ার করার ছবির ঠিকানা (https://)", "Share image address (https://)")
+        .SiteDescription => ("সার্চ ইঞ্জিনের জন্য বিবরণ", "Description for search engines")
+        .Languages => ("ভাষা", "Languages")
+        .BothLanguages => ("বাংলা ও ইংরেজি", "Bangla and English")
+        .DefaultLanguage => ("প্রধান ভাষা", "Default language")
+        .AsRegistered => ("যেমন আছে", "As registered")
+        .MenuHelp => ("প্রতি লাইনে একটি: বাংলা নাম | ইংরেজি নাম | ঠিকানা (যেমন /series বা https://...)। খালি রাখলে সাধারণ মেনু।", "One per line: Bangla label | English label | address (such as /series or https://...). Leave empty for the usual menu.")
+        .IntroText => ("পরিচিতি (Markdown)", "Introduction (Markdown)")
+        .SectionOrder => ("ক্রম (০ মানে দেখানো হবে না)", "Position (0 hides it)")
+        .LatestSection => ("নতুন প্রকাশ", "Latest")
+        .PageHelp => ("Markdown লিখুন। খালি রাখলে পাতাটি থাকবে না।", "Write Markdown. An empty page does not exist.")
+        .NotSaved => ("সংরক্ষণ হয়নি: মানগুলো দেখে নিন।", "Not saved: check the values.")
+        .LogoLater => ("লোগো ও ফেভিকন আপলোড পরে আসবে।", "Logo and favicon upload is not available yet.")
     }
 }
 
@@ -340,5 +416,5 @@ pub fn tr(lang: Lang, msg: Msg) -> str {
 
 /// Every message, for tests that walk them.
 pub fn all_messages() -> Vec<Msg> {
-    [.Home, .Series, .Tags, .Search, .SkipToContent, .ChangeLanguage, .Words, .Part, .CoverImage, .Published, .PreviousPart, .NextPart, .NoPreviousPart, .LastPart, .MoreLikeThis, .JustPublished, .AllSeries, .SeeAllSeries, .SeeAllTags, .NothingPublished, .PreviousPage, .NextPage, .AllParts, .StartReading, .Status, .Ongoing, .Completed, .Parts, .LastUpdated, .NoPartsInSeries, .NoPartsWithTag, .SearchPlaceholder, .Results, .NoResults, .NotFoundTitle, .NotFoundBody, .BackHome, .RemovedTitle, .RemovedBody, .Privacy, .Terms, .About, .AdultMark, .AgeTitle, .AgeBody, .AgeConfirm, .AgeDecline, .SignIn, .SignUp, .SignOut, .Account, .Email, .Password, .YourName, .BadSignIn, .SignUpRules, .SignUpFailed, .TooManyTries, .NoAccount, .HaveAccount, .DeleteAccount, .DeleteWarning, .ForgotPassword, .SendLink, .LinkSent, .LinkExpired, .NewPassword, .ConfirmEmail, .EmailConfirmed, .NotConfirmed, .SendAgain, .VerifySubject, .VerifyMail, .ResetSubject, .ResetMail, .SaveOffline, .RemoveOffline, .Admin, .Users, .Roles, .Suspended, .Suspend, .Activate, .Remove, .AddRole, .NewRole, .RoleName, .RoleRank, .Save, .NotAllowed, .Library, .Favorites, .WatchLater, .History, .NewList, .ListName, .DeleteList, .ClearHistory, .MoveUp, .NothingSaved, .Like, .Dislike, .Rating, .Report, .ReportDetails, .ReasonIllegal, .ReasonNonConsensual, .ReasonMinor, .ReasonCopyright, .ReasonSpam, .ReasonOther, .Follow, .Unfollow, .Following, .Content, .NewItem, .EditItem, .ItemTitle, .Body, .Synopsis, .TagsHint, .Visibility, .Public, .Unlisted, .Private, .Draft, .Scheduled, .Archived, .Removed, .PublishAt, .AdultContent, .LanguageField, .Preview, .TakeDown, .Restore, .Revisions, .Revert, .NoRevisions, .ChangeNote, .Apply, .Action, .Publish, .Unpublish, .Retag, .MoveToSeries, .SaveOrder, .Order, .AllStates, .Saved, .Changed, .Skipped, .NeedTitle, .NeedBody, .AdultNotAllowed, .BadDate, .NothingHere]
+    [.Home, .Series, .Tags, .Search, .SkipToContent, .ChangeLanguage, .Words, .Part, .CoverImage, .Published, .PreviousPart, .NextPart, .NoPreviousPart, .LastPart, .MoreLikeThis, .JustPublished, .AllSeries, .SeeAllSeries, .SeeAllTags, .NothingPublished, .PreviousPage, .NextPage, .AllParts, .StartReading, .Status, .Ongoing, .Completed, .Parts, .LastUpdated, .NoPartsInSeries, .NoPartsWithTag, .SearchPlaceholder, .Results, .NoResults, .NotFoundTitle, .NotFoundBody, .BackHome, .RemovedTitle, .RemovedBody, .Privacy, .Terms, .About, .AdultMark, .AgeTitle, .AgeBody, .AgeConfirm, .AgeDecline, .SignIn, .SignUp, .SignOut, .Account, .Email, .Password, .YourName, .BadSignIn, .SignUpRules, .SignUpFailed, .TooManyTries, .NoAccount, .HaveAccount, .DeleteAccount, .DeleteWarning, .ForgotPassword, .SendLink, .LinkSent, .LinkExpired, .NewPassword, .ConfirmEmail, .EmailConfirmed, .NotConfirmed, .SendAgain, .VerifySubject, .VerifyMail, .ResetSubject, .ResetMail, .SaveOffline, .RemoveOffline, .Admin, .Users, .Roles, .Suspended, .Suspend, .Activate, .Remove, .AddRole, .NewRole, .RoleName, .RoleRank, .Save, .NotAllowed, .Library, .Favorites, .WatchLater, .History, .NewList, .ListName, .DeleteList, .ClearHistory, .MoveUp, .NothingSaved, .Like, .Dislike, .Rating, .Report, .ReportDetails, .ReasonIllegal, .ReasonNonConsensual, .ReasonMinor, .ReasonCopyright, .ReasonSpam, .ReasonOther, .Follow, .Unfollow, .Following, .Content, .NewItem, .EditItem, .ItemTitle, .Body, .Synopsis, .TagsHint, .Visibility, .Public, .Unlisted, .Private, .Draft, .Scheduled, .Archived, .Removed, .PublishAt, .AdultContent, .LanguageField, .Preview, .TakeDown, .Restore, .Revisions, .Revert, .NoRevisions, .ChangeNote, .Apply, .Action, .Publish, .Unpublish, .Retag, .MoveToSeries, .SaveOrder, .Order, .AllStates, .Saved, .Changed, .Skipped, .NeedTitle, .NeedBody, .AdultNotAllowed, .BadDate, .NothingHere, .Moderation, .OpenReports, .TakenDown, .Dismiss, .NoReports, .NothingTakenDown, .TakeDownByAddress, .ItemAddress, .AuditLog, .NoEntries, .Features, .Branding, .Navigation, .HomePage, .Pages, .Registration, .Reactions, .Reports, .OfflineReading, .SiteName, .Colour, .DarkColour, .Font, .FontBundled, .FontSystem, .ShareImage, .SiteDescription, .Languages, .BothLanguages, .DefaultLanguage, .AsRegistered, .MenuHelp, .IntroText, .SectionOrder, .LatestSection, .PageHelp, .NotSaved, .LogoLater]
 }

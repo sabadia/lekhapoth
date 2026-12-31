@@ -101,11 +101,26 @@ priv fn moved(lang: lekhapoth.i18n.Lang, path: str) -> http.Response {
 
 /// A reader page of one tenant, from its database.
 priv fn page_response(mut db: bsqlite.Database, lang: lekhapoth.i18n.Lang, rating: lekhapoth.domain.Rating, page: Page, query: str, site: str, now_ms: i64, cookie: str) -> http.Response needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let needed = match page {
+        .Search => "search"
+        .Library => "library"
+        .Following => "library"
+        .ReadingList { .. } => "library"
+        .SignUp => "registration"
+        _ => ""
+    }
+    if !needed.is_empty() && !switched_on(mut db, needed)? { return not_found(lang, site) }
     match page {
         .Home => {
             let latest = lekhapoth.store.latest_items(mut db, now_ms, 12)?
             let series = lekhapoth.store.listed_series(mut db, now_ms)?
-            shown(200, lang, site, "", "", home_content(lang, site, latest, series), subject_head("WebSite", site, "", lekhapoth.i18n.Lang.code(lang), 0))
+            let look = read_look(mut db)?
+            let code = lekhapoth.i18n.Lang.code(lang)
+            let sections = Look.sections(look)
+            let tags: Vec<lekhapoth.store.TagCount> = []
+            if sections.contains("tags") { tags = lekhapoth.store.listed_tags(mut db, now_ms)? }
+            let content = home_content(lang, site, latest, series, sections, Look.text(look, "home.intro.$code"), tags)
+            shown(200, lang, site, "", "", content, subject_head("WebSite", site, Look.text(look, "seo.description.$code"), code, 0))
         }
         .SeriesList => {
             let series = lekhapoth.store.listed_series(mut db, now_ms)?
@@ -117,7 +132,8 @@ priv fn page_response(mut db: bsqlite.Database, lang: lekhapoth.i18n.Lang, ratin
                 let head = subject_head("CreativeWorkSeries", series.name, series.description, lekhapoth.i18n.Lang.code(lang), 0)
                 let content = series_content(lang, series, parts)
                 let own = ""
-                if reader(mut db, cookie, now_ms)? is .Some(user) {
+                let member = if switched_on(mut db, "library")? { reader(mut db, cookie, now_ms)? } else { Option<lekhapoth.store.User>.None }
+                if member is .Some(user) {
                     let on = lekhapoth.store.follows(mut db, user.id, "series", series.id)?
                     own = follow_button(lang, "series", slug, on, "/${lekhapoth.i18n.Lang.code(lang)}/series/${encoded(slug)}")
                 }
@@ -132,14 +148,17 @@ priv fn page_response(mut db: bsqlite.Database, lang: lekhapoth.i18n.Lang, ratin
                 let parts = lekhapoth.store.series_parts(mut db, item.collection_id, now_ms)?
                 let series = lekhapoth.store.series_of(mut db, item.collection_id, now_ms)?
                 let head = subject_head("Article", item.title, item.synopsis, item.language, item.published_at)
-                let content = read_content(lang, item, series, parts, tags)
+                let content = read_content(lang, item, series, parts, tags, switched_on(mut db, "offline")?)
                 let actions = ""
                 if reader(mut db, cookie, now_ms)? is .Some(user) {
                     lekhapoth.store.record_view(mut db, user.id, item.id, 0.0, true, now_ms)?
-                    lekhapoth.store.ensure_system_lists(mut db, user.id, now_ms)?
-                    let lists = lekhapoth.store.reading_lists(mut db, user.id)?
-                    let holding = lekhapoth.store.lists_holding(mut db, user.id, item.id)?
-                    let buttons = reading_actions(lang, slug, lists, holding)
+                    let buttons = ""
+                    if switched_on(mut db, "library")? {
+                        lekhapoth.store.ensure_system_lists(mut db, user.id, now_ms)?
+                        let lists = lekhapoth.store.reading_lists(mut db, user.id)?
+                        let holding = lekhapoth.store.lists_holding(mut db, user.id, item.id)?
+                        buttons = reading_actions(lang, slug, lists, holding)
+                    }
                     let votes = if switched_on(mut db, "reactions")? {
                         let mine = lekhapoth.store.reaction_of(mut db, user.id, item.id)?
                         let totals = lekhapoth.store.item_totals(mut db, item.id)?
@@ -167,7 +186,6 @@ priv fn page_response(mut db: bsqlite.Database, lang: lekhapoth.i18n.Lang, ratin
         }
         .SignIn => shown(200, lang, site, "/signin", lekhapoth.i18n.tr(lang, .SignIn), sign_in_content(lang, "", ""))
         .SignUp => {
-            if lekhapoth.store.setting(mut db, "feature.registration")? == .Some("false") { return not_found(lang, site) }
             shown(200, lang, site, "/signup", lekhapoth.i18n.tr(lang, .SignUp), sign_up_content(lang, "", ""))
         }
         .SignOut => not_found(lang, site)
@@ -217,7 +235,8 @@ priv fn page_response(mut db: bsqlite.Database, lang: lekhapoth.i18n.Lang, ratin
             let shown_items = if more { items.slice(0, PER_PAGE) } else { items.clone() }
             let content = tag_content(lang, tag, shown_items, number, more)
             let own = ""
-            if reader(mut db, cookie, now_ms)? is .Some(user) {
+            let member = if switched_on(mut db, "library")? { reader(mut db, cookie, now_ms)? } else { Option<lekhapoth.store.User>.None }
+            if member is .Some(user) {
                 let on = lekhapoth.store.follows(mut db, user.id, "tag", tag)?
                 own = follow_button(lang, "tag", tag, on, "/${lekhapoth.i18n.Lang.code(lang)}/tag/${encoded(tag)}")
             }
@@ -228,10 +247,44 @@ priv fn page_response(mut db: bsqlite.Database, lang: lekhapoth.i18n.Lang, ratin
             let .Some(json) = lekhapoth.store.setting(mut db, "page.$name.$code")? else { return not_found(lang, site) }
             let decoded: Option<str> = try std.json.decode<str>(json)
             let .Some(markdown) = decoded else { return not_found(lang, site) }
+            if markdown.trim().is_empty() { return not_found(lang, site) }
             let title = lekhapoth.i18n.tr(lang, if name == "about" { .About } else if name == "terms" { .Terms } else { .Privacy })
             shown(200, lang, site, "/$name", title, text_content(title, markdown))
         }
     }
+}
+
+priv fn dressed(look: Look, move response: http.Response, lang: lekhapoth.i18n.Lang, site: str, path: str) -> http.Response fails { std.Malformed } {
+    if !response.content_type.starts_with("text/html") { return response }
+    let text = match response.body {
+        .Bytes(bytes) => std.text.from_utf8(bytes)?
+        _ => return response
+    }
+    let out = hypertext(response.status, dress(look, text, lang, site, path))
+    // What the page already said about itself is kept.
+    for name in ["cache-control", "retry-after", "set-cookie"] {
+        if http.Response.header(response, name) is .Some(value) { out = http.Response.with_header(move out, name, value) }
+    }
+    out
+}
+
+/// A posted form's page, dressed like any other.
+priv fn dressed_answer(app: std.sync.Shared<std.sync.Mutex<App>>, sent: Submission, move answered: Answer) -> Answer needs { std.sys.Fs, std.sys.Random, std.sys.Stdio } {
+    if !answered.response.content_type.starts_with("text/html") { return answered }
+    let Answer { response, tenant, route } = answered
+    let page = std.sync.Shared.with_mutex(app, { mut a => dressed_post(mut a, sent, response.clone()) })
+    answer(page, tenant, route)
+}
+
+priv fn dressed_post(mut app: App, sent: Submission, move response: http.Response) -> http.Response needs { std.sys.Fs, std.sys.Random, std.sys.Stdio } {
+    let done: Option<http.Response> = try {
+        let .Active { tenant, site } = lekhapoth.tenant.Registry.resolve(mut app.registry, sent.host)? else { return response }
+        let .Show { lang, page } = parse_path(sent.path) else { return response }
+        let name = lekhapoth.tenant.Registry.site_name(mut app.registry, tenant, site)?
+        let look = read_look(mut app.registry.sites[site])?
+        dressed(look, response.clone(), lang, name, page_path(page))?
+    }
+    done ?? response
 }
 
 /// The answer for one request, decided by the `Host` header first: an unknown
@@ -243,7 +296,8 @@ pub fn respond(mut app: App, host: str, path: str, query: str = "", client: str 
             .Suspended => answer(plain(503, "suspended"), "", .Unmatched)
             .Unavailable => answer(plain(503, "unavailable"), "", .Unmatched)
             .Active { tenant, site } => {
-                let preferred = lekhapoth.i18n.parse_lang(tenant.default_language) ?? .Bn
+                let look = read_look(mut app.registry.sites[site])?
+                let preferred = Look.preferred(look, lekhapoth.i18n.parse_lang(tenant.default_language) ?? .Bn)
                 let hidden = lekhapoth.store.setting(mut app.registry.sites[site], "search.indexing")? == .Some("false")
                 let got = match parse_path(path) {
                     .Health => answer(plain(200, "ok ${tenant.id}"), tenant.id, .Health)
@@ -252,7 +306,7 @@ pub fn respond(mut app: App, host: str, path: str, query: str = "", client: str 
                     .Sitemap => {
                         let now_ms = std.sys.Clock.wall().ns / 1_000_000
                         let addresses = lekhapoth.store.sitemap_addresses(mut app.registry.sites[site], now_ms)?
-                        answer(labelled(document("application/xml; charset=utf-8", sitemap(origin_of(host), addresses)), tenant.rating), tenant.id, .Seo)
+                        answer(labelled(document("application/xml; charset=utf-8", sitemap(origin_of(host), addresses, Look.languages(look))), tenant.rating), tenant.id, .Seo)
                     }
                     .Feed => {
                         let now_ms = std.sys.Clock.wall().ns / 1_000_000
@@ -263,6 +317,13 @@ pub fn respond(mut app: App, host: str, path: str, query: str = "", client: str 
                     }
                     .Unprefixed { path: rest } => answer(redirect("/${lekhapoth.i18n.Lang.code(preferred)}$rest"), tenant.id, .Redirect)
                     .Asset { name } => {
+                        if name == "theme.css" {
+                            let response = secured(http.Response.bytes(200, std.bytes.of_str(theme_css(look))), "text/css; charset=utf-8")
+                            return answer(http.Response.with_header(move response, "cache-control", "public, max-age=31536000, immutable"), tenant.id, .Asset)
+                        }
+                        if (name == "sw.js" || name == "offline.js") && !Look.on(look, "offline") {
+                            return answer(plain(404, "not found"), tenant.id, .Unmatched)
+                        }
                         match asset(app.assets, name) {
                             .Some(found) => answer(found.clone(), tenant.id, .Asset)
                             .None => answer(plain(404, "not found"), tenant.id, .Unmatched)
@@ -273,7 +334,9 @@ pub fn respond(mut app: App, host: str, path: str, query: str = "", client: str 
                         let now_ms = now / 1_000_000
                         let weight = if parts.len() > 0 && parts[0] == "search" { SEARCH_WEIGHT } else { 1 }
                         let wait = throttled(mut app, "${tenant.id} $client", weight, std.sys.Clock.now())
-                        let response = if wait > 0 {
+                        let response = if parts.len() > 0 && parts[0] == "search" && !Look.on(look, "search") {
+                            api_error(404, "RESOURCE_NOT_FOUND", "The requested resource was not found.", now_ms)
+                        } else if wait > 0 {
                             http.Response.with_header(api_error(429, "RATE_LIMIT_EXCEEDED", "Too many requests.", now_ms), "retry-after", "$wait")
                         } else {
                             api_response(mut app.registry.sites[site], parts, query, now_ms)?
@@ -281,6 +344,9 @@ pub fn respond(mut app: App, host: str, path: str, query: str = "", client: str 
                         answer(labelled(move response, tenant.rating), tenant.id, .Api)
                     }
                     .Show { lang, page } => {
+                        if !Look.languages(look).contains(lekhapoth.i18n.Lang.code(lang)) {
+                            return answer(redirect("/${lekhapoth.i18n.Lang.code(preferred)}${page_path(page)}"), tenant.id, .Redirect)
+                        }
                         if page == .Search && !query_param(query, "q").is_empty() && throttled(mut app, "${tenant.id} $client", SEARCH_WEIGHT, std.sys.Clock.now()) > 0 {
                             return answer(plain(429, "too many searches, try again in a minute"), tenant.id, .Search)
                         }
@@ -294,9 +360,10 @@ pub fn respond(mut app: App, host: str, path: str, query: str = "", client: str 
                             let indexed = response.status == 200 && page != .Search && !personal
                             let number = page_number(query)
                             let here = "${page_path(page)}${if number > 1 && page is .Tag { .. } { "?page=$number" } else { "" }}"
-                            let head = address_head(origin_of(host), lang, here, title, tenant.rating == .Adult, indexed)
+                            let head = address_head(origin_of(host), lang, here, title, tenant.rating == .Adult, indexed, Look.languages(look))
                             response = with_head(move response, head)?
                         }
+                        response = dressed(look, move response, lang, title, page_path(page))?
                         // A signed-in reader's chapter carries their own buttons.
                         let own = (page is .Read { .. } || page is .Series { .. } || page is .Tag { .. }) && !session_token(cookie).is_empty()
                         if own || page is .SignIn || page is .SignUp || page is .Account || page is .Admin { .. } || page is .Library || page is .Following || page is .ReadingList { .. } || page is .Forgot || page is .Reset || page is .Verify {
@@ -313,7 +380,7 @@ pub fn respond(mut app: App, host: str, path: str, query: str = "", client: str 
                     }
                     .Missing { lang } => {
                         let title = lekhapoth.tenant.Registry.site_name(mut app.registry, tenant, site)?
-                        answer(not_found(lang ?? preferred, title), tenant.id, .Unmatched)
+                        answer(dressed(look, not_found(lang ?? preferred, title), lang ?? preferred, title, "")?, tenant.id, .Unmatched)
                     }
                 }
                 if hidden {
@@ -472,18 +539,23 @@ layer Site(app: std.sync.Shared<std.sync.Mutex<App>>): http.Exchange needs { std
         // A path with a POST route of its own needs its GET declared too.
         rb.add_with_plan(.Get, "/bn/library/*rest", 6, http.BodyPlan.Discard)?
         rb.add_with_plan(.Get, "/en/library/*rest", 7, http.BodyPlan.Discard)?
+        // The admin's page editor posts whole Markdown documents.
+        rb.add_with_plan(.Post, "/bn/admin/*rest", 8, http.BodyPlan.Worker { max_bytes: Option<u64>.Some(ADMIN_FORM_BYTES) })?
+        rb.add_with_plan(.Post, "/en/admin/*rest", 9, http.BodyPlan.Worker { max_bytes: Option<u64>.Some(ADMIN_FORM_BYTES) })?
+        rb.add_with_plan(.Get, "/bn/admin/*rest", 10, http.BodyPlan.Discard)?
+        rb.add_with_plan(.Get, "/en/admin/*rest", 11, http.BodyPlan.Discard)?
         // Chapters are long; only the editor takes a large body.
-        rb.add_with_plan(.Post, "/bn/admin/edit", 8, http.BodyPlan.Worker { max_bytes: Option<u64>.Some(EDITOR_FORM_BYTES) })?
-        rb.add_with_plan(.Post, "/en/admin/edit", 9, http.BodyPlan.Worker { max_bytes: Option<u64>.Some(EDITOR_FORM_BYTES) })?
-        rb.add_with_plan(.Get, "/bn/admin/edit", 10, http.BodyPlan.Discard)?
-        rb.add_with_plan(.Get, "/en/admin/edit", 11, http.BodyPlan.Discard)?
+        rb.add_with_plan(.Post, "/bn/admin/edit", 12, http.BodyPlan.Worker { max_bytes: Option<u64>.Some(EDITOR_FORM_BYTES) })?
+        rb.add_with_plan(.Post, "/en/admin/edit", 13, http.BodyPlan.Worker { max_bytes: Option<u64>.Some(EDITOR_FORM_BYTES) })?
+        rb.add_with_plan(.Get, "/bn/admin/edit", 14, http.BodyPlan.Discard)?
+        rb.add_with_plan(.Get, "/en/admin/edit", 15, http.BodyPlan.Discard)?
         rb.add_with_plan(.Post, "/*rest", 3, http.BodyPlan.Worker { max_bytes: Option<u64>.Some(4096) })?
     }
 
     fn handle(meta: http.RequestMeta, mut req: http.Request, body: http.CompletedBody) -> http.Outcome {
         if http.unmatched_response(req) is .Some(unmatched) { return .Reply(unmatched) }
         // Reached only with no worker threads; normally `Forms` takes these.
-        if (meta.route_id >= 3 && meta.route_id <= 5) || meta.route_id == 8 || meta.route_id == 9 { return .Reply(posted(app, req)) }
+        if (meta.route_id >= 3 && meta.route_id <= 5) || meta.route_id == 8 || meta.route_id == 9 || meta.route_id == 12 || meta.route_id == 13 { return .Reply(posted(app, req)) }
         let host = (req.header("host") ?? "").clone()
         let decoded: Option<str> = try std.text.from_utf8_slice(req.path())
         let .Some(path) = decoded else { return .Reply(plain(400, "bad request")) }

@@ -1,0 +1,108 @@
+namespace lekhapoth.web
+
+priv fn reason_name(lang: lekhapoth.i18n.Lang, reason: str) -> str {
+    let msg: lekhapoth.i18n.Msg = if reason == "illegal" { .ReasonIllegal }
+        else if reason == "non_consensual" { .ReasonNonConsensual }
+        else if reason == "minor" { .ReasonMinor }
+        else if reason == "copyright" { .ReasonCopyright }
+        else if reason == "spam" { .ReasonSpam }
+        else { .ReasonOther }
+    t(lang, msg)
+}
+
+priv fn moderation_action(mut b: html.Buffer, lang: lekhapoth.i18n.Lang, action: str, name: str, value: str, label: str) {
+    b.open("form", [("class", "inline"), ("method", "post"), ("action", "${base(lang)}/admin/moderation")])
+    hidden_field(mut b, "action", action)
+    hidden_field(mut b, name, value)
+    b.element("button", [("class", "button"), ("type", "submit")], label)
+    b.close("form")
+}
+
+priv fn pager(mut b: html.Buffer, lang: lekhapoth.i18n.Lang, path: str, query: str, number: u64, more: bool) {
+    b.open("p", [])
+    if number > 1 { anchor(mut b, "${base(lang)}$path?${query}page=${number - 1}", "button", t(lang, .PreviousPage)) }
+    if more { anchor(mut b, "${base(lang)}$path?${query}page=${number + 1}", "button", t(lang, .NextPage)) }
+    b.close("p")
+}
+
+priv fn moderation_tabs(mut b: html.Buffer, lang: lekhapoth.i18n.Lang) {
+    b.element("h1", [], t(lang, .Moderation))
+    b.open("p", [])
+    anchor(mut b, "${base(lang)}/admin/moderation", "button", t(lang, .OpenReports))
+    b.text(" ")
+    anchor(mut b, "${base(lang)}/admin/moderation?view=taken", "button", t(lang, .TakenDown))
+    b.close("p")
+}
+
+/// The waiting reports, and a form to take down by address without one.
+pub fn moderation_content(lang: lekhapoth.i18n.Lang, actor: lekhapoth.domain.Actor, reports: Vec<lekhapoth.store.Report>, number: u64, more: bool) -> str {
+    let b = html.Buffer.new()
+    moderation_tabs(mut b, lang)
+    if reports.is_empty() { b.element("p", [], t(lang, .NoReports)) }
+    for report in reports {
+        b.open("section", [("class", "person")])
+        b.open("h2", [])
+        if report.slug.is_empty() {
+            b.text(t(lang, .RemovedTitle))
+        } else if report.taken_down {
+            b.text(report.title)
+        } else {
+            anchor(mut b, "${base(lang)}/read/${encoded(report.slug)}", "", report.title)
+        }
+        b.close("h2")
+        let who = if report.reporter.is_empty() { "" } else { " · ${report.reporter}" }
+        b.element("p", [("class", "meta")], "${reason_name(lang, report.reason)} · ${lekhapoth.i18n.date(lang, report.created_at)}$who")
+        if !report.details.is_empty() { b.element("p", [("class", "prose")], report.details) }
+        if lekhapoth.domain.can(actor, "content.takedown") && !report.slug.is_empty() && !report.taken_down {
+            moderation_action(mut b, lang, "takedown", "report", report.id, t(lang, .TakeDown))
+        }
+        if lekhapoth.domain.can(actor, "moderation.action") {
+            moderation_action(mut b, lang, "dismiss", "report", report.id, t(lang, .Dismiss))
+        }
+        b.close("section")
+    }
+    pager(mut b, lang, "/admin/moderation", "", number, more)
+    if lekhapoth.domain.can(actor, "content.takedown") {
+        b.element("h2", [], t(lang, .TakeDownByAddress))
+        b.open("form", [("class", "account"), ("method", "post"), ("action", "${base(lang)}/admin/moderation")])
+        hidden_field(mut b, "action", "takedown")
+        b.open("label", [])
+        b.text(t(lang, .ItemAddress))
+        b.void_element("input", [("type", "text"), ("name", "slug"), ("maxlength", "300"), ("required", "required")])
+        b.close("label")
+        b.element("button", [("class", "button"), ("type", "submit")], t(lang, .TakeDown))
+        b.close("form")
+    }
+    b.to_str()
+}
+
+pub fn taken_down_content(lang: lekhapoth.i18n.Lang, actor: lekhapoth.domain.Actor, items: Vec<lekhapoth.store.TakenDown>, number: u64, more: bool) -> str {
+    let b = html.Buffer.new()
+    moderation_tabs(mut b, lang)
+    if items.is_empty() { b.element("p", [], t(lang, .NothingTakenDown)) }
+    for item in items {
+        b.open("section", [("class", "person")])
+        b.element("h2", [], item.title)
+        b.element("p", [("class", "meta")], "${item.slug} · ${lekhapoth.i18n.date(lang, item.at)}")
+        if lekhapoth.domain.can(actor, "content.restore") {
+            moderation_action(mut b, lang, "restore", "item", item.item_id, t(lang, .Restore))
+        }
+        b.close("section")
+    }
+    pager(mut b, lang, "/admin/moderation", "view=taken&", number, more)
+    b.to_str()
+}
+
+pub fn audit_content(lang: lekhapoth.i18n.Lang, entries: Vec<lekhapoth.store.AuditEntry>, number: u64, more: bool) -> str {
+    let b = html.Buffer.new()
+    b.element("h1", [], t(lang, .AuditLog))
+    if entries.is_empty() { b.element("p", [], t(lang, .NoEntries)) }
+    for entry in entries {
+        b.open("section", [("class", "person")])
+        b.element("p", [], "${entry.who} · ${entry.action} · ${entry.resource}")
+        b.element("p", [("class", "meta")], "${lekhapoth.i18n.date(lang, entry.at)} · ${entry.resource_type}")
+        b.close("section")
+    }
+    pager(mut b, lang, "/admin/audit", "", number, more)
+    b.to_str()
+}
