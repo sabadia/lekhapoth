@@ -1,0 +1,67 @@
+namespace lekhapoth.domain
+
+pub const MAX_TENANT_ID_LENGTH: u64 = 32
+pub const MAX_HOSTNAME_LENGTH: u64 = 253
+
+/// What a tenant publishes. `General` tenants have no age gate and may not
+/// hold adult items.
+@derive(Copy, Eq, Show)
+pub enum Rating {
+    Adult,
+    General,
+}
+
+pub fn Rating.code(r: Rating) -> str {
+    match r {
+        .Adult => "adult"
+        .General => "general"
+    }
+}
+
+pub fn parse_rating(code: str) -> Option<Rating> {
+    if code == "adult" { return .Some(.Adult) }
+    if code == "general" { return .Some(.General) }
+    .None
+}
+
+/// A tenant id names a directory, so it is a short strict slug: nothing that
+/// could leave the data directory.
+pub fn is_tenant_id(id: str) -> bool {
+    id.len() <= MAX_TENANT_ID_LENGTH && is_strict_slug(id)
+}
+
+/// The hostname a `Host` header names: lowercase, without port or trailing
+/// dot. `None` when it is not a plain DNS name or IPv4 address.
+pub fn normalize_host(header: str) -> Option<str> {
+    let end = header.len()
+    loop (i: u64 = header.len()) {
+        if i == 0 { break }
+        let b = header.byte(i - 1)
+        if b == ':' {
+            end = i - 1
+            break
+        }
+        if !(b >= '0' && b <= '9') { break }
+        continue(i - 1)
+    }
+    if end > 0 && header.byte(end - 1) == '.' { end = end - 1 }
+    if end == 0 || end > MAX_HOSTNAME_LENGTH { return .None }
+    let out = ""
+    let label_start = true
+    for i in 0..end {
+        let b = header.byte(i)
+        let letter = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+        if b == '.' {
+            if label_start { return .None }
+            label_start = true
+        } else if letter || (b == '-' && !label_start) {
+            label_start = false
+        } else {
+            return .None
+        }
+        let code: u32 = b.to_u32()
+        std.text.push_scalar(mut out, if b >= 'A' && b <= 'Z' { code + 32 } else { code })
+    }
+    if label_start { return .None }
+    .Some(out)
+}

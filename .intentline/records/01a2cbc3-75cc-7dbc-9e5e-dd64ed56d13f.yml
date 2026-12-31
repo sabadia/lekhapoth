@@ -1,0 +1,32 @@
+schema_version: 1
+id: 01a2cbc3-75cc-7dbc-9e5e-dd64ed56d13f
+status: draft
+created_at: '2026-12-31T11:01:54Z'
+updated_at: '2026-12-31T11:01:54Z'
+affirmed_at: null
+affirmed_by: null
+author:
+  kind: agent
+  name: null
+  tool: claude-code
+goal: Resolve each hostname to exactly one tenant and never let an old binary write to a newer database
+constraints: []
+rejected: []
+assumptions: []
+falsifier: A request for one hostname is served from another tenant's data
+evidence: []
+links:
+- path: store/control.blood
+  start_line: null
+  end_line: null
+- path: store/db.blood
+  start_line: null
+  end_line: null
+- path: domain/tenant.blood
+  start_line: null
+  end_line: null
+adr: null
+risks: []
+source:
+  kind: flags
+  ref: null

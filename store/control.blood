@@ -1,0 +1,135 @@
+namespace lekhapoth.store
+
+
+/// `control.db`: tenants and their hostnames, accounts that span tenants, and
+/// the job queue. Times are Unix milliseconds.
+pub fn control_migrations() -> Vec<str> {
+    [
+        """
+        CREATE TABLE tenants (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            rating TEXT NOT NULL CHECK (rating IN ('adult', 'general')),
+            status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'suspended')),
+            default_language TEXT NOT NULL DEFAULT 'bn' CHECK (default_language IN ('bn', 'en')),
+            storage_quota_bytes INTEGER NOT NULL DEFAULT 0 CHECK (storage_quota_bytes >= 0),
+            created_at INTEGER NOT NULL
+        ) STRICT;
+        CREATE TABLE hosts (
+            hostname TEXT PRIMARY KEY,
+            tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+            kind TEXT NOT NULL DEFAULT 'site' CHECK (kind IN ('site', 'media'))
+        ) STRICT;
+        CREATE INDEX hosts_tenant ON hosts(tenant_id);
+        CREATE TABLE accounts (
+            id TEXT PRIMARY KEY,
+            email TEXT NOT NULL UNIQUE CHECK (email = lower(email)),
+            password_hash TEXT NOT NULL,
+            display_name TEXT NOT NULL,
+            is_superadmin INTEGER NOT NULL DEFAULT 0 CHECK (is_superadmin IN (0, 1)),
+            status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'suspended')),
+            created_at INTEGER NOT NULL
+        ) STRICT;
+        CREATE TABLE memberships (
+            account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+            tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+            created_at INTEGER NOT NULL,
+            PRIMARY KEY (account_id, tenant_id)
+        ) STRICT;
+        CREATE INDEX memberships_tenant ON memberships(tenant_id);
+        CREATE TABLE jobs (
+            id INTEGER PRIMARY KEY,
+            tenant_id TEXT REFERENCES tenants(id) ON DELETE CASCADE,
+            kind TEXT NOT NULL,
+            payload TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'queued' CHECK (status IN ('queued', 'running', 'done', 'failed')),
+            run_at INTEGER NOT NULL,
+            attempts INTEGER NOT NULL DEFAULT 0,
+            error TEXT,
+            created_at INTEGER NOT NULL,
+            finished_at INTEGER
+        ) STRICT;
+        CREATE INDEX jobs_due ON jobs(status, run_at)
+        """,
+    ]
+}
+
+@derive(Eq, Show)
+pub struct Tenant {
+    pub id: str,
+    pub name: str,
+    pub rating: lekhapoth.domain.Rating,
+    pub suspended: bool,
+    pub default_language: str,
+}
+
+/// Why a tenant or hostname could not be added.
+@derive(Copy, Eq, Show)
+pub enum Refused {
+    BadTenantId,
+    BadHostname,
+    BadLanguage,
+    Taken,
+    NoSuchTenant,
+}
+
+/// A rating that cannot be read counts as adult, so the age gate stays on.
+priv fn stored_rating(code: str) -> lekhapoth.domain.Rating {
+    lekhapoth.domain.parse_rating(code) ?? .Adult
+}
+
+priv fn text(s: str) -> bsqlite.OwnedVal { .Text(std.bytes.of_str(s)) }
+
+priv fn column(rows: bsqlite.RowSet, row: u64, at: u64) -> str fails { std.Malformed } {
+    if rows.cell(row, at) is .Some(value) {
+        if value is .Text(bytes) {
+            return std.text.from_utf8_slice(bytes.view_of())?
+        }
+    }
+    ""
+}
+
+priv fn exists(mut db: bsqlite.Database, sql: str, value: str) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
+    let params: Vec<bsqlite.OwnedVal> = [text(value)]
+    !bsqlite.Database.query_params(mut db, sql, params.view_of())?.is_empty()
+}
+
+pub fn add_tenant(mut db: bsqlite.Database, tenant: Tenant, now_ms: i64) needs { std.sys.Fs } fails { bsqlite.Error, Refused } {
+    if !lekhapoth.domain.is_tenant_id(tenant.id) { fail .BadTenantId }
+    if tenant.default_language != "bn" && tenant.default_language != "en" { fail .BadLanguage }
+    if exists(mut db, "SELECT 1 FROM tenants WHERE id = ?", tenant.id)? { fail .Taken }
+    let params: Vec<bsqlite.OwnedVal> = [
+        text(tenant.id),
+        text(tenant.name),
+        text(lekhapoth.domain.Rating.code(tenant.rating)),
+        text(if tenant.suspended { "suspended" } else { "active" }),
+        text(tenant.default_language),
+        .Int(now_ms),
+    ]
+    let _ = bsqlite.Database.exec_params(mut db, "INSERT INTO tenants (id, name, rating, status, default_language, created_at) VALUES (?, ?, ?, ?, ?, ?)", params.view_of())?
+}
+
+/// Points a hostname at a tenant. A hostname belongs to one tenant only.
+pub fn add_host(mut db: bsqlite.Database, hostname: str, tenant_id: str) needs { std.sys.Fs } fails { bsqlite.Error, Refused } {
+    let name = lekhapoth.domain.normalize_host(hostname) ?? fail .BadHostname
+    if !exists(mut db, "SELECT 1 FROM tenants WHERE id = ?", tenant_id)? { fail .NoSuchTenant }
+    if exists(mut db, "SELECT 1 FROM hosts WHERE hostname = ?", name)? { fail .Taken }
+    let params: Vec<bsqlite.OwnedVal> = [text(name), text(tenant_id)]
+    let _ = bsqlite.Database.exec_params(mut db, "INSERT INTO hosts (hostname, tenant_id) VALUES (?, ?)", params.view_of())?
+}
+
+/// The tenant a `Host` header names, suspended or not; `None` for an unknown or
+/// malformed host.
+pub fn tenant_by_host(mut db: bsqlite.Database, header: str) -> Option<Tenant> needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let .Some(name) = lekhapoth.domain.normalize_host(header) else { return .None }
+    let params: Vec<bsqlite.OwnedVal> = [text(name)]
+    let rows = bsqlite.Database.query_params(mut db, "SELECT t.id, t.name, t.rating, t.status, t.default_language FROM hosts h JOIN tenants t ON t.id = h.tenant_id WHERE h.hostname = ?", params.view_of())?
+    if rows.is_empty() { return .None }
+    .Some(Tenant {
+        id: column(rows, 0, 0)?,
+        name: column(rows, 0, 1)?,
+        rating: stored_rating(column(rows, 0, 2)?),
+        suspended: column(rows, 0, 3)? == "suspended",
+        default_language: column(rows, 0, 4)?,
+    })
+}

@@ -1,0 +1,44 @@
+namespace lekhapoth.store
+
+@derive(Copy)
+pub struct SchemaTooNew {
+    pub found: u64,
+    pub known: u64,
+}
+
+/// Opens or creates a database for writing, in WAL mode with every commit
+/// flushed. The hash key is random so stored text cannot be used to degrade
+/// lookups.
+pub fn open(path: str) -> bsqlite.Database needs { std.sys.Fs, std.sys.Random } fails { bsqlite.Error, std.os.Errno } {
+    let key = std.crypto.SipKey.random()?
+    let db = bsqlite.Database.open_rw_with_key(path, key)?
+    errdefer bsqlite.Database.close(move db)
+    bsqlite.Database.set_busy_timeout(mut db, std.time.seconds(5))
+    bsqlite.Database.exec(mut db, "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON")?
+    db
+}
+
+/// The number of migrations the database has applied.
+pub fn version(mut db: bsqlite.Database) -> u64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = bsqlite.Database.query(mut db, "PRAGMA user_version")?
+    if rows.cell(0, 0) is .Some(value) {
+        if value is .Int(n) { return n.to_u64() }
+    }
+    0
+}
+
+/// Applies the migrations the database does not have, each with its version in
+/// one transaction. A database from a newer build is refused, so a rollback of
+/// the binary cannot write to a schema it does not know.
+pub fn migrate(mut db: bsqlite.Database, migrations: [str]) needs { std.sys.Fs } fails { bsqlite.Error, SchemaTooNew } {
+    let applied = version(mut db)?
+    if applied > migrations.len() { fail SchemaTooNew { found: applied, known: migrations.len() } }
+    for i in applied..migrations.len() {
+        let next = i + 1
+        let outcome = try bsqlite.Database.exec(mut db, "BEGIN IMMEDIATE; ${migrations[i]}; PRAGMA user_version = $next; COMMIT")
+        if outcome.is_err() {
+            if bsqlite.Database.is_in_transaction(db) { bsqlite.Database.exec(mut db, "ROLLBACK")? }
+        }
+        let _ = outcome?
+    }
+}

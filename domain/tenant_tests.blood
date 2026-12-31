@@ -1,0 +1,28 @@
+namespace lekhapoth.domain
+
+test "a host header is reduced to a bare lowercase name" {
+    assert normalize_host("Example.COM") == .Some("example.com")
+    assert normalize_host("a.example.com:8443") == .Some("a.example.com")
+    assert normalize_host("example.com.") == .Some("example.com")
+    assert normalize_host("127.0.0.1:8080") == .Some("127.0.0.1")
+}
+
+test "a malformed host header is refused" {
+    for bad in ["", ":80", ".", "a..b", "-a.com", "a b.com", "a/b", "[::1]:80", "a.com:x", "ব.com"] {
+        assert normalize_host(bad) == .None
+    }
+}
+
+test "a tenant id cannot name a path outside the data directory" {
+    assert is_tenant_id("lekhapoth")
+    assert is_tenant_id("org-2")
+    for bad in ["", "..", "a/b", "A", "a.b", "-a", "a_b", "abcdefghijklmnopqrstuvwxyz0123456"] {
+        assert !is_tenant_id(bad)
+    }
+}
+
+test "rating codes round-trip" {
+    assert parse_rating(Rating.code(.Adult)) == .Some(.Adult)
+    assert parse_rating(Rating.code(.General)) == .Some(.General)
+    assert parse_rating("x") == .None
+}
