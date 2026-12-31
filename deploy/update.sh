@@ -102,6 +102,7 @@ else
     if [ -n "$previous" ]; then
         ln -sfn "$previous" "$root/current"
         $systemctl start lekhapoth.service
+        healthy "$working" || say "the previous version does not answer either; look at it now"
     else
         rm -f "$root/current"
     fi
