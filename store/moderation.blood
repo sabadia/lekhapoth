@@ -1,0 +1,116 @@
+namespace lekhapoth.store
+
+// The moderators' queue, takedown and restore, and the record of what staff did.
+// A taken-down item keeps its row: `deleted_at` hides it from every reader and
+// its address answers "removed".
+
+/// A report about an item, as a moderator sees it.
+@derive(Eq, Show)
+pub struct Report {
+    pub id: str,
+    /// Empty when the item no longer exists.
+    pub slug: str,
+    pub title: str,
+    pub reason: str,
+    pub details: str,
+    /// Empty when the account was deleted.
+    pub reporter: str,
+    pub created_at: i64,
+    pub taken_down: bool,
+}
+
+@derive(Eq, Show)
+pub struct TakenDown {
+    pub item_id: str,
+    pub title: str,
+    pub slug: str,
+    pub at: i64,
+}
+
+@derive(Eq, Show)
+pub struct AuditEntry {
+    pub at: i64,
+    /// The staff member's name, or what was recorded when there is no such user.
+    pub who: str,
+    pub action: str,
+    pub resource_type: str,
+    /// The title or name of the thing acted on, or its id.
+    pub resource: str,
+}
+
+/// Records one action of a staff member. `values` is JSON or empty.
+pub fn audit(mut db: bsqlite.Database, id: str, actor: str, action: str, resource_type: str, resource_id: str, values: str, now_ms: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let params: Vec<bsqlite.OwnedVal> = [text(id), text(actor), text(action), text(resource_type), optional(resource_id), optional(values), .Int(now_ms)]
+    let _ = bsqlite.Database.exec_params(mut db, "INSERT INTO audit_log (id, actor, action, resource_type, resource_id, new_values, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)", params.view_of())?
+}
+
+/// The newest actions first.
+pub fn audit_page(mut db: bsqlite.Database, limit: u64, offset: u64) -> Vec<AuditEntry> needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let params: Vec<bsqlite.OwnedVal> = [.Int(limit.to_i64()), .Int(offset.to_i64())]
+    let rows = bsqlite.Database.query_params(mut db, "SELECT a.created_at, coalesce(u.display_name, a.actor), a.action, a.resource_type, coalesce(i.title, t.display_name, r.name, ri.title, a.resource_id) FROM audit_log a LEFT JOIN users u ON u.id = a.actor LEFT JOIN content_items i ON i.id = a.resource_id LEFT JOIN users t ON t.id = a.resource_id LEFT JOIN roles r ON r.id = a.resource_id LEFT JOIN reports rp ON rp.id = a.resource_id LEFT JOIN content_items ri ON ri.id = rp.target_id ORDER BY a.created_at DESC, a.id LIMIT ? OFFSET ?", params.view_of())?
+    let out: Vec<AuditEntry> = []
+    for row in 0..rows.len() {
+        out.push(AuditEntry { at: number(rows, row, 0), who: column(rows, row, 1)?, action: column(rows, row, 2)?, resource_type: column(rows, row, 3)?, resource: column(rows, row, 4)? })
+    }
+    out
+}
+
+/// Reports still waiting, oldest first.
+pub fn open_reports(mut db: bsqlite.Database, limit: u64, offset: u64) -> Vec<Report> needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let params: Vec<bsqlite.OwnedVal> = [.Int(limit.to_i64()), .Int(offset.to_i64())]
+    let rows = bsqlite.Database.query_params(mut db, "SELECT r.id, i.slug, i.title, r.reason, r.details, u.display_name, r.created_at, i.deleted_at FROM reports r LEFT JOIN content_items i ON i.id = r.target_id LEFT JOIN users u ON u.id = r.reporter_id WHERE r.status IN ('open', 'triaged') ORDER BY r.created_at, r.id LIMIT ? OFFSET ?", params.view_of())?
+    let out: Vec<Report> = []
+    for row in 0..rows.len() {
+        out.push(Report {
+            id: column(rows, row, 0)?, slug: column(rows, row, 1)?, title: column(rows, row, 2)?,
+            reason: column(rows, row, 3)?, details: column(rows, row, 4)?, reporter: column(rows, row, 5)?,
+            created_at: number(rows, row, 6), taken_down: number(rows, row, 7) != 0,
+        })
+    }
+    out
+}
+
+pub fn taken_down(mut db: bsqlite.Database, limit: u64, offset: u64) -> Vec<TakenDown> needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let params: Vec<bsqlite.OwnedVal> = [.Int(limit.to_i64()), .Int(offset.to_i64())]
+    let rows = bsqlite.Database.query_params(mut db, "SELECT id, title, slug, deleted_at FROM content_items WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC, id LIMIT ? OFFSET ?", params.view_of())?
+    let out: Vec<TakenDown> = []
+    for row in 0..rows.len() {
+        out.push(TakenDown { item_id: column(rows, row, 0)?, title: column(rows, row, 1)?, slug: column(rows, row, 2)?, at: number(rows, row, 3) })
+    }
+    out
+}
+
+/// The item a report is about, or the item at an address. Empty when unknown.
+pub fn reported_item(mut db: bsqlite.Database, report_id: str) -> str needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let params: Vec<bsqlite.OwnedVal> = [text(report_id)]
+    let rows = bsqlite.Database.query_params(mut db, "SELECT i.id FROM reports r JOIN content_items i ON i.id = r.target_id WHERE r.id = ?", params.view_of())?
+    if rows.is_empty() { "" } else { column(rows, 0, 0)? }
+}
+
+pub fn item_at(mut db: bsqlite.Database, slug: str) -> str needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let params: Vec<bsqlite.OwnedVal> = [text(slug)]
+    let rows = bsqlite.Database.query_params(mut db, "SELECT id FROM content_items WHERE slug = ?", params.view_of())?
+    if rows.is_empty() { "" } else { column(rows, 0, 0)? }
+}
+
+/// Closes one waiting report without acting on it. `false` if it was not waiting.
+pub fn dismiss_report(mut db: bsqlite.Database, report_id: str, actor: str, now_ms: i64) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
+    let params: Vec<bsqlite.OwnedVal> = [text(report_id), text(actor), .Int(now_ms)]
+    bsqlite.Database.exec_params(mut db, "UPDATE reports SET status = 'dismissed', resolved_by = ?2, resolved_at = ?3, updated_at = ?3 WHERE id = ?1 AND status IN ('open', 'triaged')", params.view_of())? > 0
+}
+
+/// Hides an item from readers and closes the reports about it. `false` if it
+/// was already hidden or does not exist.
+pub fn take_down(mut db: bsqlite.Database, item_id: str, actor: str, now_ms: i64) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
+    let item: Vec<bsqlite.OwnedVal> = [text(item_id), .Int(now_ms)]
+    let changed = bsqlite.Database.exec_params(mut db, "UPDATE content_items SET deleted_at = ?2, updated_at = ?2 WHERE id = ?1 AND deleted_at IS NULL", item.view_of())?
+    if changed == 0 { return false }
+    let closed: Vec<bsqlite.OwnedVal> = [text(item_id), text(actor), .Int(now_ms)]
+    let _ = bsqlite.Database.exec_params(mut db, "UPDATE reports SET status = 'actioned', resolved_by = ?2, resolved_at = ?3, updated_at = ?3 WHERE target_type = 'item' AND target_id = ?1 AND status IN ('open', 'triaged')", closed.view_of())?
+    true
+}
+
+pub fn restore_item(mut db: bsqlite.Database, item_id: str, now_ms: i64) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
+    let params: Vec<bsqlite.OwnedVal> = [text(item_id), .Int(now_ms)]
+    bsqlite.Database.exec_params(mut db, "UPDATE content_items SET deleted_at = NULL, updated_at = ?2 WHERE id = ?1 AND deleted_at IS NOT NULL", params.view_of())? > 0
+}

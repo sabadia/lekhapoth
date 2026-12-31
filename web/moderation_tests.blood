@@ -1,0 +1,69 @@
+namespace lekhapoth.web
+
+priv fn moderated(app: std.sync.Shared<std.sync.Mutex<App>>, host: str, path: str, cookie: str, query: str = "") -> str needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } {
+    std.sync.Shared.with_mutex(app, { mut a =>
+        let response = respond(mut a, host, path, query, "", cookie).response
+        let shown: Option<str> = try body_of(response)
+        shown ?? ""
+    })
+}
+
+priv fn counted(mut db: bsqlite.Database, sql: str) -> i64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = bsqlite.Database.query(mut db, sql)?
+    if rows.cell(0, 0) is .Some(value) {
+        if value is .Int(n) { return n }
+    }
+    -1
+}
+
+test "staff act on reports, take items down and back, and each action is recorded" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("moderation")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let control = lekhapoth.tenant.open_control(dir.path())?
+        defer bsqlite.Database.close(move control)
+        lekhapoth.store.create_tenant(mut control, org("first", "First"), "first.example", 1)?
+        let shared = std.sync.Shared.new_mutex<App>(serving(dir.path())?)
+        defer std.sync.Shared.release_mutex_with(move shared, { move a => App.close(move a) })
+
+        let boss = registered(shared, "first.example", "boss%40example.com")
+        let reader = registered(shared, "first.example", "reader%40example.com")
+        let db = lekhapoth.tenant.open_site(dir.path(), "first")?
+        defer bsqlite.Database.close(move db)
+        seed(mut db)?
+        assert lekhapoth.store.make_owner(mut db, "boss@example.com", 2)?
+        let reader_id = (lekhapoth.store.user_by_email(mut db, "reader@example.com")?.map({ move u => u.id.clone() })) ?? ""
+        lekhapoth.store.report_item(mut db, "r1", reader_id, "a", "spam", "<b>why</b>", 3)?
+        lekhapoth.store.report_item(mut db, "r2", reader_id, "b", "other", "", 4)?
+
+        for path in ["/en/admin/moderation", "/en/admin/audit"] {
+            assert status_of(shared, "first.example", path, boss) == 200
+            assert status_of(shared, "first.example", path, reader) == 404
+        }
+        let queue = moderated(shared, "first.example", "/en/admin/moderation", boss)
+        assert queue.contains("Title a") && queue.contains("&lt;b&gt;why") && !queue.contains("<b>why")
+
+        let target = "/en/admin/moderation"
+        assert admin_submit(shared, admin_form("first.example", target, "action=takedown&report=r1", reader)).response.status == 404
+        assert admin_submit(shared, admin_form("first.example", target, "action=dismiss&report=r2", boss)).response.status == 303
+        assert admin_submit(shared, admin_form("first.example", target, "action=dismiss&report=r2", boss)).response.status == 403
+        assert admin_submit(shared, admin_form("first.example", target, "action=takedown&report=r1", boss)).response.status == 303
+        assert status_of(shared, "first.example", "/en/read/one", reader) == 410
+        assert counted(mut db, "SELECT count(*) FROM reports WHERE status = 'open'")? == 0
+        assert moderated(shared, "first.example", "/en/admin/moderation", boss, "view=taken").contains("Title a")
+
+        assert admin_submit(shared, admin_form("first.example", target, "action=restore&item=a", boss)).response.status == 303
+        assert status_of(shared, "first.example", "/en/read/one", reader) == 200
+        assert admin_submit(shared, admin_form("first.example", target, "action=takedown&slug=two", boss)).response.status == 303
+        assert status_of(shared, "first.example", "/en/read/two", reader) == 410
+        assert admin_submit(shared, admin_form("first.example", target, "action=takedown&slug=nothing", boss)).response.status == 403
+
+        // A moderator has no say over users; a user change is recorded too.
+        assert admin_submit(shared, admin_form("first.example", "/en/admin/users", "action=grant&user=$reader_id&role=system-moderator", boss)).response.status == 303
+        assert admin_submit(shared, admin_form("first.example", target, "action=restore&item=b", reader)).response.status == 303
+        assert counted(mut db, "SELECT count(*) FROM audit_log")? == 6
+        assert counted(mut db, "SELECT count(*) FROM audit_log WHERE action = 'user.grant' AND resource_id = '$reader_id'")? == 1
+        let log = moderated(shared, "first.example", "/en/admin/audit", boss)
+        assert log.contains("content.takedown") && log.contains("Title a") && log.contains("report.dismiss · Title b")
+    }
+}

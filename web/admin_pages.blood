@@ -28,6 +28,16 @@ pub fn admin_home_content(lang: lekhapoth.i18n.Lang, actor: lekhapoth.domain.Act
         anchor(mut b, "${base(lang)}/admin/roles", "", t(lang, .Roles))
         b.close("li")
     }
+    if lekhapoth.domain.can(actor, "moderation.read") {
+        b.open("li", [])
+        anchor(mut b, "${base(lang)}/admin/moderation", "", t(lang, .Moderation))
+        b.close("li")
+    }
+    if lekhapoth.domain.can(actor, "audit.read") {
+        b.open("li", [])
+        anchor(mut b, "${base(lang)}/admin/audit", "", t(lang, .AuditLog))
+        b.close("li")
+    }
     if lekhapoth.domain.can(actor, "settings.manage") {
         for section in settings_sections() {
             b.open("li", [])

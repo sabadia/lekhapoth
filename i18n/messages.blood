@@ -89,6 +89,18 @@ pub enum Msg {
     RemoveOffline,
     Admin,
     Users,
+    Moderation,
+    OpenReports,
+    TakenDown,
+    TakeDown,
+    Restore,
+    Dismiss,
+    NoReports,
+    NothingTakenDown,
+    TakeDownByAddress,
+    ItemAddress,
+    AuditLog,
+    NoEntries,
     Roles,
     Suspended,
     Suspend,
@@ -236,6 +248,18 @@ priv fn both(msg: Msg) -> (str, str) {
         .RemoveOffline => ("অফলাইন থেকে সরান", "Remove offline copy")
         .Admin => ("পরিচালনা", "Admin")
         .Users => ("ব্যবহারকারী", "Users")
+        .Moderation => ("পর্যবেক্ষণ", "Moderation")
+        .OpenReports => ("অপেক্ষমাণ অভিযোগ", "Open reports")
+        .TakenDown => ("সরিয়ে নেওয়া লেখা", "Taken down")
+        .TakeDown => ("সরিয়ে নিন", "Take down")
+        .Restore => ("ফিরিয়ে আনুন", "Restore")
+        .Dismiss => ("বাতিল করুন", "Dismiss")
+        .NoReports => ("কোনো অভিযোগ অপেক্ষায় নেই।", "No reports are waiting.")
+        .NothingTakenDown => ("কোনো লেখা সরানো হয়নি।", "Nothing has been taken down.")
+        .TakeDownByAddress => ("ঠিকানা দিয়ে সরান", "Take down by address")
+        .ItemAddress => ("লেখার ঠিকানার শেষ অংশ", "The last part of the item’s address")
+        .AuditLog => ("কাজের খতিয়ান", "Audit log")
+        .NoEntries => ("এখনও কিছু নথিভুক্ত হয়নি।", "Nothing is recorded yet.")
         .Roles => ("ভূমিকা", "Roles")
         .Suspended => ("স্থগিত", "Suspended")
         .Suspend => ("স্থগিত করুন", "Suspend")
@@ -312,5 +336,5 @@ pub fn tr(lang: Lang, msg: Msg) -> str {
 
 /// Every message, for tests that walk them.
 pub fn all_messages() -> Vec<Msg> {
-    [.Home, .Series, .Tags, .Search, .SkipToContent, .ChangeLanguage, .Words, .Part, .CoverImage, .Published, .PreviousPart, .NextPart, .NoPreviousPart, .LastPart, .MoreLikeThis, .JustPublished, .AllSeries, .SeeAllSeries, .SeeAllTags, .NothingPublished, .PreviousPage, .NextPage, .AllParts, .StartReading, .Status, .Ongoing, .Completed, .Parts, .LastUpdated, .NoPartsInSeries, .NoPartsWithTag, .SearchPlaceholder, .Results, .NoResults, .NotFoundTitle, .NotFoundBody, .BackHome, .RemovedTitle, .RemovedBody, .Privacy, .Terms, .About, .AdultMark, .AgeTitle, .AgeBody, .AgeConfirm, .AgeDecline, .SignIn, .SignUp, .SignOut, .Account, .Email, .Password, .YourName, .BadSignIn, .SignUpRules, .SignUpFailed, .TooManyTries, .NoAccount, .HaveAccount, .DeleteAccount, .DeleteWarning, .ForgotPassword, .SendLink, .LinkSent, .LinkExpired, .NewPassword, .ConfirmEmail, .EmailConfirmed, .NotConfirmed, .SendAgain, .VerifySubject, .VerifyMail, .ResetSubject, .ResetMail, .SaveOffline, .RemoveOffline, .Admin, .Users, .Roles, .Suspended, .Suspend, .Activate, .Remove, .AddRole, .NewRole, .RoleName, .RoleRank, .Save, .NotAllowed, .Library, .Favorites, .WatchLater, .History, .NewList, .ListName, .DeleteList, .ClearHistory, .MoveUp, .NothingSaved, .Like, .Dislike, .Rating, .Report, .ReportDetails, .ReasonIllegal, .ReasonNonConsensual, .ReasonMinor, .ReasonCopyright, .ReasonSpam, .ReasonOther, .Follow, .Unfollow, .Following, .Features, .Branding, .Navigation, .HomePage, .Pages, .Registration, .Reactions, .Reports, .OfflineReading, .SiteName, .Colour, .DarkColour, .Font, .FontBundled, .FontSystem, .ShareImage, .SiteDescription, .Languages, .BothLanguages, .DefaultLanguage, .AsRegistered, .MenuHelp, .IntroText, .SectionOrder, .LatestSection, .PageHelp, .NotSaved, .LogoLater]
+    [.Home, .Series, .Tags, .Search, .SkipToContent, .ChangeLanguage, .Words, .Part, .CoverImage, .Published, .PreviousPart, .NextPart, .NoPreviousPart, .LastPart, .MoreLikeThis, .JustPublished, .AllSeries, .SeeAllSeries, .SeeAllTags, .NothingPublished, .PreviousPage, .NextPage, .AllParts, .StartReading, .Status, .Ongoing, .Completed, .Parts, .LastUpdated, .NoPartsInSeries, .NoPartsWithTag, .SearchPlaceholder, .Results, .NoResults, .NotFoundTitle, .NotFoundBody, .BackHome, .RemovedTitle, .RemovedBody, .Privacy, .Terms, .About, .AdultMark, .AgeTitle, .AgeBody, .AgeConfirm, .AgeDecline, .SignIn, .SignUp, .SignOut, .Account, .Email, .Password, .YourName, .BadSignIn, .SignUpRules, .SignUpFailed, .TooManyTries, .NoAccount, .HaveAccount, .DeleteAccount, .DeleteWarning, .ForgotPassword, .SendLink, .LinkSent, .LinkExpired, .NewPassword, .ConfirmEmail, .EmailConfirmed, .NotConfirmed, .SendAgain, .VerifySubject, .VerifyMail, .ResetSubject, .ResetMail, .SaveOffline, .RemoveOffline, .Admin, .Users, .Moderation, .OpenReports, .TakenDown, .TakeDown, .Restore, .Dismiss, .NoReports, .NothingTakenDown, .TakeDownByAddress, .ItemAddress, .AuditLog, .NoEntries, .Roles, .Suspended, .Suspend, .Activate, .Remove, .AddRole, .NewRole, .RoleName, .RoleRank, .Save, .NotAllowed, .Library, .Favorites, .WatchLater, .History, .NewList, .ListName, .DeleteList, .ClearHistory, .MoveUp, .NothingSaved, .Like, .Dislike, .Rating, .Report, .ReportDetails, .ReasonIllegal, .ReasonNonConsensual, .ReasonMinor, .ReasonCopyright, .ReasonSpam, .ReasonOther, .Follow, .Unfollow, .Following, .Features, .Branding, .Navigation, .HomePage, .Pages, .Registration, .Reactions, .Reports, .OfflineReading, .SiteName, .Colour, .DarkColour, .Font, .FontBundled, .FontSystem, .ShareImage, .SiteDescription, .Languages, .BothLanguages, .DefaultLanguage, .AsRegistered, .MenuHelp, .IntroText, .SectionOrder, .LatestSection, .PageHelp, .NotSaved, .LogoLater]
 }
