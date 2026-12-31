@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.0](https://github.com/sabadia/lekhapoth/compare/v0.6.0...v0.7.0) (2026-12-31)
+
+
+### Features
+
+* add reactions, follows, the following page and reports ([#104](https://github.com/sabadia/lekhapoth/issues/104)) ([d820731](https://github.com/sabadia/lekhapoth/commit/d82073106b866496c5fa71be4b039a6b950019fe184e2849e2e955c05094b3aa)), refs [#32](https://github.com/sabadia/lekhapoth/issues/32)
+
 ## [0.6.0](https://github.com/sabadia/lekhapoth/compare/v0.5.0...v0.6.0) (2026-12-31)
 
 
