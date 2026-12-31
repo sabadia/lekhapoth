@@ -1,0 +1,48 @@
+namespace lekhapoth.web
+
+/// What every page shares.
+pub struct Shell {
+    pub lang: lekhapoth.i18n.Lang,
+    pub site: str,
+    /// The page's path after the language, starting with `/` or empty, so the
+    /// language switcher stays on the same page.
+    pub path: str,
+    pub title: str,
+}
+
+priv fn link(mut b: html.Buffer, href: str, label: str) {
+    b.element("a", [("href", href.clone())], label)
+}
+
+/// A whole document around `content`, which the caller built with an
+/// `html.Buffer` so that everything from the database is already escaped.
+pub fn layout(shell: Shell, content: str) -> str {
+    let lang = shell.lang
+    let code = lekhapoth.i18n.Lang.code(lang)
+    let other = lekhapoth.i18n.Lang.other(lang)
+    let other_code = lekhapoth.i18n.Lang.code(other)
+    let b = html.Buffer.new()
+    b.doctype()
+    b.open("html", [("lang", code.clone())])
+    b.open("head", [])
+    b.void_element("meta", [("charset", "utf-8")])
+    b.void_element("meta", [("name", "viewport"), ("content", "width=device-width, initial-scale=1")])
+    b.element("title", [], shell.title)
+    b.void_element("link", [("rel", "stylesheet"), ("href", "/assets/style.css?v=${lekhapoth.VERSION}")])
+    b.close("head")
+    b.open("body", [])
+    b.element("a", [("class", "skip"), ("href", "#main")], lekhapoth.i18n.tr(lang, .SkipToContent))
+    b.open("header", [("class", "bar")])
+    b.element("a", [("class", "brand"), ("href", "/$code")], shell.site)
+    b.open("nav", [])
+    link(mut b, "/$code", lekhapoth.i18n.tr(lang, .Home))
+    b.element("a", [("href", "/$other_code${shell.path}"), ("lang", other_code.clone()), ("hreflang", other_code.clone())], lekhapoth.i18n.Lang.name(other))
+    b.close("nav")
+    b.close("header")
+    b.open("main", [("id", "main")])
+    b.raw_trusted(content)
+    b.close("main")
+    b.close("body")
+    b.close("html")
+    b.to_str()
+}

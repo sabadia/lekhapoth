@@ -14,6 +14,8 @@ pub const KEPT_FILES: u64 = 5
 pub enum Route {
     Home,
     Health,
+    Asset,
+    Redirect,
     Unmatched,
 }
 
@@ -21,6 +23,8 @@ fn Route.code(route: Route) -> str {
     match route {
         .Home => "home"
         .Health => "health"
+        .Asset => "asset"
+        .Redirect => "redirect"
         .Unmatched => "unmatched"
     }
 }

@@ -1,0 +1,26 @@
+namespace lekhapoth.web
+
+/// What a path asks for, whatever tenant it arrives at.
+@derive(Eq, Show)
+pub enum Target {
+    Health,
+    /// `/`: sent on to the tenant's default language.
+    Root,
+    Asset { name: str },
+    Home { lang: lekhapoth.i18n.Lang },
+    /// No page here; the language is the one the path started with, if any.
+    Missing { lang: Option<lekhapoth.i18n.Lang> },
+}
+
+pub fn parse_path(path: str) -> Target {
+    if path == "/" { return .Root }
+    if path == "/healthz" { return .Health }
+    let parts = path.split("/")
+    if parts.len() < 2 || !parts[0].is_empty() { return .Missing { lang: .None } }
+    if parts.len() == 3 && parts[1] == "assets" { return .Asset { name: parts[2].clone() } }
+    let lang = lekhapoth.i18n.parse_lang(parts[1])
+    if lang is .Some(l) {
+        if parts.len() == 2 || (parts.len() == 3 && parts[2].is_empty()) { return .Home { lang: l } }
+    }
+    .Missing { lang }
+}

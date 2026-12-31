@@ -1,0 +1,35 @@
+schema_version: 1
+id: 01a2cc15-8711-7bec-b8d3-cefea2848896
+status: draft
+created_at: '2026-12-31T12:31:32Z'
+updated_at: '2026-12-31T12:31:32Z'
+affirmed_at: null
+affirmed_by: null
+author:
+  kind: agent
+  name: null
+  tool: claude-code
+goal: Render every page on the server with no framework, so the site runs in a few megabytes and reads well in Bangla
+constraints: []
+rejected: []
+assumptions: []
+falsifier: ''
+evidence: []
+links:
+- path: main.blood
+  start_line: null
+  end_line: null
+- path: observe/log.blood
+  start_line: null
+  end_line: null
+- path: web/assets.blood
+  start_line: null
+  end_line: null
+- path: web/layout.blood
+  start_line: null
+  end_line: null
+adr: null
+risks: []
+source:
+  kind: flags
+  ref: null
