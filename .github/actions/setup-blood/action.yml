@@ -1,0 +1,12 @@
+name: Set up Blood
+description: Install the pinned Blood toolchain, checksum-verified and cached.
+runs:
+  using: composite
+  steps:
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      id: cache
+      with:
+        path: ~/.local/blood.tar.gz
+        key: blood-0.0.28-${{ runner.os }}-${{ runner.arch }}
+    - shell: bash
+      run: sh scripts/ci/install-blood.sh

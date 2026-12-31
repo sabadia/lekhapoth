@@ -7,3 +7,11 @@
 *.o
 *.obj
 /lekhapoth
+.env
+.env.*
+!.env.example
+/data/
+/dist/
+*.db
+*.db-wal
+*.db-shm

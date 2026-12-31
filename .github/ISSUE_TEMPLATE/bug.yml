@@ -1,0 +1,13 @@
+name: Bug
+description: Something behaves incorrectly.
+labels: ["type:bug"]
+body:
+  - type: input
+    attributes: { label: Where, description: Route, command or file and line. }
+    validations: { required: true }
+  - type: textarea
+    attributes: { label: Expected and actual }
+    validations: { required: true }
+  - type: textarea
+    attributes: { label: Steps to reproduce, description: Use synthetic data only. }
+    validations: { required: true }
