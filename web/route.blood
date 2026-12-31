@@ -18,6 +18,8 @@ pub enum Page {
 @derive(Eq, Show)
 pub enum Target {
     Health,
+    /// The reader confirming their age.
+    AgeOk,
     /// `/`, or a page address without a language: sent on to the tenant's
     /// default one. `path` is empty or starts with `/`.
     Unprefixed { path: str },
@@ -58,6 +60,7 @@ priv fn page_of(parts: Vec<str>) -> Option<Page> {
 pub fn parse_path(path: str) -> Target {
     if path == "/" { return .Unprefixed { path: "" } }
     if path == "/healthz" { return .Health }
+    if path == "/age-ok" { return .AgeOk }
     let split = path.split("/")
     if split.len() < 2 || !split[0].is_empty() { return .Missing { lang: .None } }
     if split.len() == 3 && split[1] == "assets" { return .Asset { name: split[2].clone() } }

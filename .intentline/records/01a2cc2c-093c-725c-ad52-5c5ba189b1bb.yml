@@ -1,0 +1,35 @@
+schema_version: 1
+id: 01a2cc2c-093c-725c-ad52-5c5ba189b1bb
+status: draft
+created_at: '2026-12-31T12:56:07Z'
+updated_at: '2026-12-31T12:56:07Z'
+affirmed_at: null
+affirmed_by: null
+author:
+  kind: agent
+  name: null
+  tool: claude-code
+goal: An adult tenant must not show its content before the reader says they are an adult, while search engines still read it
+constraints: []
+rejected: []
+assumptions: []
+falsifier: ''
+evidence: []
+links:
+- path: web/gate.blood
+  start_line: null
+  end_line: null
+- path: web/layout.blood
+  start_line: null
+  end_line: null
+- path: web/route.blood
+  start_line: null
+  end_line: null
+- path: web/server.blood
+  start_line: null
+  end_line: null
+adr: null
+risks: []
+source:
+  kind: flags
+  ref: null

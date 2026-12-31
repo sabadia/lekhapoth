@@ -1,0 +1,52 @@
+namespace lekhapoth.web
+
+// An adult tenant covers its pages until the reader says they are an adult. The
+// page itself is served underneath, so search engines can read it.
+
+priv const AGE_COOKIE: str = "age_ok=1"
+
+/// Whether the `Cookie` header says the reader has confirmed.
+pub fn age_confirmed(cookie: str) -> bool {
+    for pair in cookie.split(";") {
+        if pair.trim() == AGE_COOKIE { return true }
+    }
+    false
+}
+
+/// `next` if it is one of this site's own pages, else the home page: the
+/// confirmation must never send a reader somewhere else.
+pub fn safe_next(next: str) -> str {
+    if next.starts_with("/") && !next.starts_with("//") && parse_path(next) is .Show { .. } { return next.clone() }
+    "/"
+}
+
+/// Records the confirmation and sends the reader back.
+pub fn confirm_age(query: str) -> http.Response {
+    let next = safe_next(query_param(query, "next"))
+    let response = secured(http.Response.with_header(http.Response.text(303, ""), "location", next), "text/plain; charset=utf-8")
+    http.Response.with_header(move response, "set-cookie", "$AGE_COOKIE; Path=/; Max-Age=31536000; SameSite=Lax; HttpOnly; Secure")
+}
+
+/// The dialog laid over a page at `path`.
+pub fn age_gate(lang: lekhapoth.i18n.Lang, path: str) -> str {
+    let b = html.Buffer.new()
+    b.open("div", [("class", "gate"), ("role", "dialog"), ("aria-modal", "true"), ("aria-labelledby", "gate-title")])
+    b.open("div", [])
+    b.element("h2", [("id", "gate-title")], lekhapoth.i18n.tr(lang, .AgeTitle))
+    b.element("p", [], lekhapoth.i18n.tr(lang, .AgeBody))
+    b.open("p", [])
+    b.element("a", [("class", "button primary"), ("autofocus", "autofocus"), ("rel", "nofollow"), ("href", "/age-ok?next=${encoded(path)}")], lekhapoth.i18n.tr(lang, .AgeConfirm))
+    b.close("p")
+    b.open("p", [])
+    b.element("a", [("class", "button"), ("rel", "nofollow noreferrer"), ("href", "https://www.google.com/")], lekhapoth.i18n.tr(lang, .AgeDecline))
+    b.close("p")
+    b.open("p", [("class", "meta")])
+    let code = lekhapoth.i18n.Lang.code(lang)
+    b.element("a", [("href", "/$code/terms")], lekhapoth.i18n.tr(lang, .Terms))
+    b.text(" · ")
+    b.element("a", [("href", "/$code/privacy")], lekhapoth.i18n.tr(lang, .Privacy))
+    b.close("p")
+    b.close("div")
+    b.close("div")
+    b.to_str()
+}

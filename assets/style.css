@@ -45,6 +45,10 @@ a:focus-visible, button:focus-visible, input:focus-visible { outline: 2px solid 
 .skip:focus { left: 0.5rem; top: 0.5rem; background: var(--background); padding: 0.5rem; z-index: 3; }
 .bar, main, .search { display: flex; gap: 0.5rem; max-width: 40rem; }
 .search input { flex: 1; min-width: 0; border: 1px solid var(--border); border-radius: var(--radius); padding: 0.5rem 0.75rem; background: var(--background); color: var(--foreground); font: inherit; }
+.gate { position: fixed; inset: 0; z-index: 10; overflow: auto; background: var(--background); display: flex; align-items: center; justify-content: center; padding: 1.5rem; text-align: center; }
+.gate > div { max-width: 32rem; margin: auto; }
+.gate .button { min-width: 16rem; }
+body:has(.gate) { overflow: hidden; }
 .foot { max-width: 60rem; margin: 0 auto; padding: 0 1rem; }
 .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 1rem; padding-top: 0.75rem; padding-bottom: 0.75rem; border-bottom: 1px solid var(--border); }
 .brand { font-weight: 700; font-size: 1.25rem; text-decoration: none; margin-right: auto; }
