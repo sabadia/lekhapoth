@@ -28,3 +28,11 @@ If `cloudflared` runs on the host, keep the default and point the tunnel at `htt
 Every 15 minutes `update.sh` looks for a new release. It checks the archive's SHA-256, stops the server, copies every database with `VACUUM INTO` to `~/lekhapoth/backups/`, switches, and asks each tenant for `/healthz`. If a tenant that answered before does not, it restores the previous version and databases and marks the release with `failed-vX.Y.Z`; delete that file to try it again. The site is down for a few seconds during an update.
 
 The backups are on the same disk as the data. Copy them elsewhere to survive the disk.
+
+## Sign-in
+
+Readers register and sign in at `/bn/signin` and `/en/signin`. A tenant turns
+registration off with the setting `feature.registration` = `false` (no screen
+for it yet). Two passwords are checked at a time, on their own threads, so
+pages keep being served meanwhile. A sign-in costs ten tries of the
+per-visitor budget, and each address has its own budget as well.

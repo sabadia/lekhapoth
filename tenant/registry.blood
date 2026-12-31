@@ -87,6 +87,11 @@ pub fn Registry.site_name(mut r: Registry, tenant: lekhapoth.store.Tenant, site:
     std.json.decode<str>(json)?
 }
 
+/// The password of a multi-tenant account, if it may sign in to this tenant.
+pub fn Registry.member_password(mut r: Registry, account_id: str, tenant_id: str) -> str needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    lekhapoth.store.member_password(mut r.control, account_id, tenant_id)? ?? ""
+}
+
 pub fn Registry.close(move r: Registry) needs { std.sys.Fs } {
     let Registry { control, sites, .. } = r
     bsqlite.Database.close(move control)

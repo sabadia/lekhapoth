@@ -39,6 +39,7 @@ pub fn layout(shell: Shell, content: str) -> str {
     link(mut b, "/$code/series", lekhapoth.i18n.tr(lang, .Series))
     link(mut b, "/$code/tags", lekhapoth.i18n.tr(lang, .Tags))
     link(mut b, "/$code/search", lekhapoth.i18n.tr(lang, .Search))
+    link(mut b, "/$code/account", lekhapoth.i18n.tr(lang, .Account))
     b.element("a", [("href", "/$other_code${shell.path}"), ("lang", other_code.clone()), ("hreflang", other_code.clone())], lekhapoth.i18n.Lang.name(other))
     b.close("nav")
     b.close("header")
