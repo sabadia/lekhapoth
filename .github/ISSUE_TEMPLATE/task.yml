@@ -1,0 +1,10 @@
+name: Task
+description: A change sized to one pull request.
+labels: ["type:feat"]
+body:
+  - type: textarea
+    attributes: { label: Goal }
+    validations: { required: true }
+  - type: textarea
+    attributes: { label: Done when }
+    validations: { required: true }
