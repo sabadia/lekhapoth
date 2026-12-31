@@ -1,0 +1,144 @@
+namespace lekhapoth.web
+
+// Votes, ratings, following and reports. A tenant turns reactions or reports
+// off with `feature.reactions` or `feature.reports` = `false`.
+
+pub const DETAILS_MAX: u64 = 2000
+pub const FEED_SHOWN: u64 = 60
+
+priv fn switched_on(mut db: bsqlite.Database, feature: str) -> bool needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    lekhapoth.store.setting(mut db, "feature.$feature")? != .Some("false")
+}
+
+/// A field that must be a number from `low` to `high`; otherwise `fallback`.
+priv fn ranged(body: str, name: str, low: i64, high: i64, fallback: i64) -> i64 {
+    let parsed: Option<i64> = try std.num.parse_i64(form_field(body, name))
+    let .Some(n) = parsed else { return fallback }
+    if n >= low && n <= high { n } else { fallback }
+}
+
+/// Follows or unfollows a series by its address, or a tag. `.None` when there
+/// is nothing there to follow.
+priv fn follow(mut db: bsqlite.Database, user_id: str, kind: str, named: str, on: bool, now_ms: i64) -> Option<()> needs { std.sys.Fs, std.sys.Random } fails { bsqlite.Error, std.Malformed, std.os.Errno } {
+    let target = ""
+    if kind == "series" {
+        let .Some(series) = lekhapoth.store.readable_series(mut db, named, now_ms)? else { return .None }
+        target = series.id.clone()
+    } else if kind == "tag" {
+        if on && lekhapoth.store.tagged_items(mut db, named, now_ms, 1, 0)?.is_empty() { return .None }
+        target = named.clone()
+    } else {
+        return .None
+    }
+    if on && lekhapoth.store.follow_count(mut db, user_id)? >= lekhapoth.store.MAX_FOLLOWS { return .Some(()) }
+    let id = random_id()?
+    lekhapoth.store.set_following(mut db, user_id, id, kind, target, on, now_ms)?
+    .Some(())
+}
+
+/// The social forms. `.None` when there is no such action or it is off.
+priv fn social_act(mut db: bsqlite.Database, user_id: str, action: str, body: str, now_ms: i64) -> Option<()> needs { std.sys.Fs, std.sys.Random } fails { bsqlite.Error, std.Malformed, std.os.Errno } {
+    if action == "follow" {
+        return follow(mut db, user_id, form_field(body, "type"), form_field(body, "target"), form_field(body, "on") != "0", now_ms)?
+    }
+    let .Some(item) = lekhapoth.store.item_id_by_slug(mut db, form_field(body, "slug"), now_ms)? else { return .None }
+    if action == "react" {
+        if !switched_on(mut db, "reactions")? { return .None }
+        // A form carries the vote or the rating; the other one is kept.
+        let had = lekhapoth.store.reaction_of(mut db, user_id, item)?
+        let next = lekhapoth.store.Reaction { vote: ranged(body, "vote", -1, 1, had.vote), rating: ranged(body, "rating", 0, 5, had.rating) }
+        lekhapoth.store.set_reaction(mut db, user_id, item, next, now_ms)?
+    } else if action == "report" {
+        if !switched_on(mut db, "reports")? { return .None }
+        let reason = form_field(body, "reason")
+        let details = form_field(body, "details").trim().clone()
+        if !lekhapoth.store.is_report_reason(reason) || details.len() > DETAILS_MAX { return .None }
+        let id = random_id()?
+        lekhapoth.store.report_item(mut db, id, user_id, item, reason, details, now_ms)?
+    } else {
+        return .None
+    }
+    .Some(())
+}
+
+priv fn reason_label(lang: lekhapoth.i18n.Lang, reason: str) -> str {
+    t(lang, match reason {
+        "illegal" => .ReasonIllegal
+        "non_consensual" => .ReasonNonConsensual
+        "minor" => .ReasonMinor
+        "copyright" => .ReasonCopyright
+        "spam" => .ReasonSpam
+        _ => .ReasonOther
+    })
+}
+
+/// Votes and rating under a chapter.
+pub fn reaction_bar(lang: lekhapoth.i18n.Lang, slug: str, mine: lekhapoth.store.Reaction, totals: lekhapoth.store.Totals) -> str {
+    let b = html.Buffer.new()
+    let here = "${base(lang)}/read/${encoded(slug)}"
+    b.open("div", [("class", "actions")])
+    let votes: Vec<(i64, str, i64)> = [(1, t(lang, .Like), totals.likes), (-1, t(lang, .Dislike), totals.dislikes)]
+    for (vote, label, count) in votes {
+        let on = mine.vote == vote
+        let shown_count = lekhapoth.i18n.number(lang, count)
+        let text = if on { "✓ $label $shown_count" } else { "$label $shown_count" }
+        button_form(mut b, lang, "react", [("slug", slug.clone()), ("vote", if on { "0" } else { "$vote" }), ("next", here.clone())], text)
+    }
+    b.element("span", [("class", "meta")], "${t(lang, .Rating)} (${lekhapoth.i18n.number(lang, totals.ratings)})")
+    for n in 1..=5 {
+        let stars: i64 = n.to_i64()
+        let digit = lekhapoth.i18n.number(lang, stars)
+        let on = mine.rating == stars
+        button_form(mut b, lang, "react", [("slug", slug.clone()), ("rating", if on { "0" } else { "$stars" }), ("next", here.clone())], if on { "★ $digit" } else { "☆ $digit" })
+    }
+    b.close("div")
+    b.to_str()
+}
+
+/// The report form, folded until asked for.
+pub fn report_box(lang: lekhapoth.i18n.Lang, slug: str) -> str {
+    let b = html.Buffer.new()
+    b.open("details", [])
+    b.element("summary", [("class", "meta")], t(lang, .Report))
+    b.open("form", [("class", "account"), ("method", "post"), ("action", "${base(lang)}/library/report")])
+    b.void_element("input", [("type", "hidden"), ("name", "slug"), ("value", slug.clone())])
+    b.void_element("input", [("type", "hidden"), ("name", "next"), ("value", "${base(lang)}/read/${encoded(slug)}")])
+    b.open("select", [("name", "reason"), ("aria-label", t(lang, .Report))])
+    for i in 0..lekhapoth.store.REPORT_REASONS.len() {
+        let reason = lekhapoth.store.REPORT_REASONS[i]
+        b.element("option", [("value", reason.clone())], reason_label(lang, reason))
+    }
+    b.close("select")
+    b.element("textarea", [("name", "details"), ("maxlength", "2000"), ("rows", "3"), ("aria-label", t(lang, .ReportDetails)), ("placeholder", t(lang, .ReportDetails))], "")
+    b.element("button", [("class", "button"), ("type", "submit")], t(lang, .Report))
+    b.close("form")
+    b.close("details")
+    b.to_str()
+}
+
+/// Follow or stop following, on a series or tag page.
+pub fn follow_button(lang: lekhapoth.i18n.Lang, kind: str, target: str, on: bool, here: str) -> str {
+    let b = html.Buffer.new()
+    b.open("div", [("class", "actions")])
+    button_form(mut b, lang, "follow", [("type", kind.clone()), ("target", target.clone()), ("on", if on { "0" } else { "1" }), ("next", here.clone())], t(lang, if on { .Unfollow } else { .Follow }))
+    b.close("div")
+    b.to_str()
+}
+
+/// What is new from the things the reader follows, and the list of those.
+pub fn following_content(lang: lekhapoth.i18n.Lang, items: Vec<lekhapoth.store.Item>, followed: Vec<lekhapoth.store.Followed>) -> str {
+    let b = html.Buffer.new()
+    b.element("h1", [], t(lang, .Following))
+    if items.is_empty() { b.element("p", [("class", "meta")], t(lang, .NothingSaved)) }
+    item_cards(mut b, lang, items)
+    b.open("ul", [("class", "cards")])
+    for i in 0..followed.len() {
+        b.open("li", [])
+        let part = if followed[i].kind == "series" { "series" } else { "tag" }
+        anchor(mut b, "${base(lang)}/$part/${encoded(followed[i].target)}", "", followed[i].name)
+        button_form(mut b, lang, "follow", [("type", followed[i].kind.clone()), ("target", followed[i].target.clone()), ("on", "0"), ("next", "${base(lang)}/following")], t(lang, .Unfollow))
+        b.close("li")
+    }
+    b.close("ul")
+    b.to_str()
+}

@@ -80,3 +80,4 @@ h2 { font-size: 1.25rem; margin-top: 2rem; }
 .account fieldset { border: 1px solid var(--border); border-radius: var(--radius); display: grid; gap: 0.25rem; }
 .account label.tick { display: flex; gap: 0.5rem; align-items: center; }
 .actions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin: 1.5rem 0; }
+.account select, .account textarea { border: 1px solid var(--border); border-radius: var(--radius); padding: 0.5rem; background: var(--background); color: var(--foreground); font: inherit; }

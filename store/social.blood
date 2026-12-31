@@ -1,0 +1,129 @@
+namespace lekhapoth.store
+
+// What readers say about an item and what they follow.
+
+pub const REPORT_REASONS: [str; 6] = ["illegal", "non_consensual", "minor", "copyright", "spam", "other"]
+
+pub fn is_report_reason(reason: str) -> bool {
+    for i in 0..REPORT_REASONS.len() {
+        if REPORT_REASONS[i] == reason { return true }
+    }
+    false
+}
+
+@derive(Eq, Show)
+pub struct Reaction {
+    /// 1, -1 or 0 for none.
+    pub vote: i64,
+    /// 1 to 5, or 0 for none.
+    pub rating: i64,
+}
+
+@derive(Eq, Show)
+pub struct Totals {
+    pub likes: i64,
+    pub dislikes: i64,
+    pub rating_sum: i64,
+    pub ratings: i64,
+}
+
+@derive(Eq, Show)
+pub struct Followed {
+    /// `series` or `tag`.
+    pub kind: str,
+    /// The series' address, or the tag.
+    pub target: str,
+    pub name: str,
+}
+
+pub fn reaction_of(mut db: bsqlite.Database, user_id: str, item_id: str) -> Reaction needs { std.sys.Fs } fails { bsqlite.Error } {
+    let params: Vec<bsqlite.OwnedVal> = [text(user_id), text(item_id)]
+    let rows = bsqlite.Database.query_params(mut db, "SELECT vote, rating FROM reactions WHERE user_id = ? AND item_id = ?", params.view_of())?
+    if rows.is_empty() { return Reaction { vote: 0, rating: 0 } }
+    Reaction { vote: number(rows, 0, 0), rating: number(rows, 0, 1) }
+}
+
+pub fn item_totals(mut db: bsqlite.Database, item_id: str) -> Totals needs { std.sys.Fs } fails { bsqlite.Error } {
+    let params: Vec<bsqlite.OwnedVal> = [text(item_id)]
+    let rows = bsqlite.Database.query_params(mut db, "SELECT like_count, dislike_count, rating_sum, rating_count FROM item_stats WHERE item_id = ?", params.view_of())?
+    if rows.is_empty() { return Totals { likes: 0, dislikes: 0, rating_sum: 0, ratings: 0 } }
+    Totals { likes: number(rows, 0, 0), dislikes: number(rows, 0, 1), rating_sum: number(rows, 0, 2), ratings: number(rows, 0, 3) }
+}
+
+/// Stores a reader's vote and rating and recounts the item. Neither removes it.
+pub fn set_reaction(mut db: bsqlite.Database, user_id: str, item_id: str, reaction: Reaction, now_ms: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    if reaction.vote == 0 && reaction.rating == 0 {
+        let params: Vec<bsqlite.OwnedVal> = [text(user_id), text(item_id)]
+        let _ = bsqlite.Database.exec_params(mut db, "DELETE FROM reactions WHERE user_id = ? AND item_id = ?", params.view_of())?
+    } else {
+        let vote: bsqlite.OwnedVal = if reaction.vote == 0 { .Null } else { .Int(reaction.vote) }
+        let rating: bsqlite.OwnedVal = if reaction.rating == 0 { .Null } else { .Int(reaction.rating) }
+        let params: Vec<bsqlite.OwnedVal> = [text(user_id), text(item_id), vote, rating, .Int(now_ms)]
+        let _ = bsqlite.Database.exec_params(mut db, "INSERT INTO reactions (user_id, item_id, vote, rating, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?5) ON CONFLICT (user_id, item_id) DO UPDATE SET vote = ?3, rating = ?4, updated_at = ?5", params.view_of())?
+    }
+    let counted: Vec<bsqlite.OwnedVal> = [text(item_id), .Int(now_ms)]
+    let _ = bsqlite.Database.exec_params(mut db, "INSERT INTO item_stats (item_id, like_count, dislike_count, rating_sum, rating_count, updated_at) VALUES (?1, (SELECT count(*) FROM reactions WHERE item_id = ?1 AND vote = 1), (SELECT count(*) FROM reactions WHERE item_id = ?1 AND vote = -1), (SELECT coalesce(sum(rating), 0) FROM reactions WHERE item_id = ?1), (SELECT count(rating) FROM reactions WHERE item_id = ?1), ?2) ON CONFLICT (item_id) DO UPDATE SET like_count = excluded.like_count, dislike_count = excluded.dislike_count, rating_sum = excluded.rating_sum, rating_count = excluded.rating_count, updated_at = excluded.updated_at", counted.view_of())?
+}
+
+/// The column of `follows` and the value a followed thing is kept under.
+priv fn follow_column(kind: str) -> (str, str) {
+    if kind == "series" { ("target_id", "collection") } else { ("target_value", "tag") }
+}
+
+/// Whether the reader follows it: `target` is a collection id or a tag.
+pub fn follows(mut db: bsqlite.Database, user_id: str, kind: str, target: str) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
+    let (column_name, stored) = follow_column(kind)
+    let params: Vec<bsqlite.OwnedVal> = [text(user_id), text(stored), text(target)]
+    let rows = bsqlite.Database.query_params(mut db, "SELECT 1 FROM follows WHERE user_id = ? AND target_type = ? AND $column_name = ?", params.view_of())?
+    !rows.is_empty()
+}
+
+pub fn set_following(mut db: bsqlite.Database, user_id: str, id: str, kind: str, target: str, on: bool, now_ms: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let (column_name, stored) = follow_column(kind)
+    if on {
+        let params: Vec<bsqlite.OwnedVal> = [text(id), text(user_id), text(stored), text(target), .Int(now_ms)]
+        let _ = bsqlite.Database.exec_params(mut db, "INSERT OR IGNORE INTO follows (id, user_id, target_type, $column_name, created_at) VALUES (?, ?, ?, ?, ?)", params.view_of())?
+    } else {
+        let params: Vec<bsqlite.OwnedVal> = [text(user_id), text(stored), text(target)]
+        let _ = bsqlite.Database.exec_params(mut db, "DELETE FROM follows WHERE user_id = ? AND target_type = ? AND $column_name = ?", params.view_of())?
+    }
+}
+
+/// How much one reader may follow.
+pub const MAX_FOLLOWS: u64 = 1000
+
+pub fn follow_count(mut db: bsqlite.Database, user_id: str) -> u64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let params: Vec<bsqlite.OwnedVal> = [text(user_id)]
+    let rows = bsqlite.Database.query_params(mut db, "SELECT count(*) FROM follows WHERE user_id = ?", params.view_of())?
+    number(rows, 0, 0).to_u64()
+}
+
+/// Everything the reader follows that can still be opened.
+pub fn followed(mut db: bsqlite.Database, user_id: str) -> Vec<Followed> needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let params: Vec<bsqlite.OwnedVal> = [text(user_id)]
+    let series = bsqlite.Database.query_params(mut db, "SELECT c.slug, c.name FROM follows f JOIN collections c ON c.id = f.target_id WHERE f.user_id = ? AND f.target_type = 'collection' AND c.deleted_at IS NULL AND c.visibility <> 'private' ORDER BY c.name", params.view_of())?
+    let out: Vec<Followed> = []
+    for row in 0..series.len() { out.push(Followed { kind: "series", target: column(series, row, 0)?, name: column(series, row, 1)? }) }
+    let tags = bsqlite.Database.query_params(mut db, "SELECT target_value FROM follows WHERE user_id = ? AND target_type = 'tag' ORDER BY target_value", params.view_of())?
+    for row in 0..tags.len() {
+        let tag = column(tags, row, 0)?
+        out.push(Followed { kind: "tag", target: tag.clone(), name: tag })
+    }
+    out
+}
+
+/// Unread items from what the reader follows, newest first.
+pub fn following_feed(mut db: bsqlite.Database, user_id: str, limit: u64, now_ms: i64) -> Vec<Item> needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+    let params: Vec<bsqlite.OwnedVal> = [.Int(now_ms), text(user_id), .Int(limit.to_i64())]
+    let columns = ITEM_COLUMNS.replace("i.body,", "NULL,")
+    let rows = bsqlite.Database.query_params(mut db, "SELECT $columns FROM content_items i JOIN collections c ON c.id = i.collection_id WHERE $READABLE AND i.visibility = 'public' AND c.visibility = 'public' AND (i.collection_id IN (SELECT target_id FROM follows WHERE user_id = ?2 AND target_type = 'collection') OR i.id IN (SELECT t.item_id FROM item_tags t JOIN follows f ON f.target_value = t.tag WHERE f.user_id = ?2 AND f.target_type = 'tag')) AND i.id NOT IN (SELECT item_id FROM user_history WHERE user_id = ?2) ORDER BY i.published_at DESC, i.id DESC LIMIT ?3", params.view_of())?
+    let out: Vec<Item> = []
+    for row in 0..rows.len() { out.push(read_item(rows, row)?) }
+    out
+}
+
+/// Files a report about an item for the moderators.
+pub fn report_item(mut db: bsqlite.Database, id: str, reporter_id: str, item_id: str, reason: str, details: str, now_ms: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let params: Vec<bsqlite.OwnedVal> = [text(id), text(reporter_id), text(item_id), text(reason), optional(details), .Int(now_ms)]
+    let _ = bsqlite.Database.exec_params(mut db, "INSERT INTO reports (id, reporter_id, target_type, target_id, reason, details, created_at, updated_at) VALUES (?1, ?2, 'item', ?3, ?4, ?5, ?6, ?6)", params.view_of())?
+}

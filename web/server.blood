@@ -115,7 +115,13 @@ priv fn page_response(mut db: bsqlite.Database, lang: lekhapoth.i18n.Lang, page:
             if lekhapoth.store.readable_series(mut db, slug, now_ms)? is .Some(series) {
                 let parts = lekhapoth.store.series_parts(mut db, series.id, now_ms)?
                 let head = subject_head("CreativeWorkSeries", series.name, series.description, lekhapoth.i18n.Lang.code(lang), 0)
-                return shown(200, lang, site, "/series/${encoded(slug)}", series.name, series_content(lang, series, parts), head)
+                let content = series_content(lang, series, parts)
+                let own = ""
+                if reader(mut db, cookie, now_ms)? is .Some(user) {
+                    let on = lekhapoth.store.follows(mut db, user.id, "series", series.id)?
+                    own = follow_button(lang, "series", slug, on, "/${lekhapoth.i18n.Lang.code(lang)}/series/${encoded(slug)}")
+                }
+                return shown(200, lang, site, "/series/${encoded(slug)}", series.name, "$own$content", head)
             }
             if lekhapoth.store.current_slug(mut db, "collection", slug)? is .Some(new) { return moved(lang, "/series/${encoded(new)}") }
             not_found(lang, site)
@@ -133,7 +139,14 @@ priv fn page_response(mut db: bsqlite.Database, lang: lekhapoth.i18n.Lang, page:
                     lekhapoth.store.ensure_system_lists(mut db, user.id, now_ms)?
                     let lists = lekhapoth.store.reading_lists(mut db, user.id)?
                     let holding = lekhapoth.store.lists_holding(mut db, user.id, item.id)?
-                    actions = reading_actions(lang, slug, lists, holding)
+                    let buttons = reading_actions(lang, slug, lists, holding)
+                    let votes = if switched_on(mut db, "reactions")? {
+                        let mine = lekhapoth.store.reaction_of(mut db, user.id, item.id)?
+                        let totals = lekhapoth.store.item_totals(mut db, item.id)?
+                        reaction_bar(lang, slug, mine, totals)
+                    } else { "" }
+                    let complaint = if switched_on(mut db, "reports")? { report_box(lang, slug) } else { "" }
+                    actions = "$buttons$votes$complaint"
                 }
                 return shown(200, lang, site, "/read/${encoded(slug)}", item.title, "$content$actions", head)
             }
@@ -176,6 +189,12 @@ priv fn page_response(mut db: bsqlite.Database, lang: lekhapoth.i18n.Lang, page:
             let history = lekhapoth.store.reading_history(mut db, user.id, HISTORY_SHOWN, now_ms)?
             shown(200, lang, site, "/library", lekhapoth.i18n.tr(lang, .Library), library_content(lang, lists, history))
         }
+        .Following => {
+            let .Some(user) = reader(mut db, cookie, now_ms)? else { return redirect("/${lekhapoth.i18n.Lang.code(lang)}/signin") }
+            let items = lekhapoth.store.following_feed(mut db, user.id, FEED_SHOWN, now_ms)?
+            let followed = lekhapoth.store.followed(mut db, user.id)?
+            shown(200, lang, site, "/following", lekhapoth.i18n.tr(lang, .Following), following_content(lang, items, followed))
+        }
         .ReadingList { slug } => {
             let .Some(user) = reader(mut db, cookie, now_ms)? else { return redirect("/${lekhapoth.i18n.Lang.code(lang)}/signin") }
             let .Some(list) = lekhapoth.store.reading_list(mut db, user.id, slug)? else { return not_found(lang, site) }
@@ -196,7 +215,13 @@ priv fn page_response(mut db: bsqlite.Database, lang: lekhapoth.i18n.Lang, page:
             }
             let more = items.len() > PER_PAGE
             let shown_items = if more { items.slice(0, PER_PAGE) } else { items.clone() }
-            shown(200, lang, site, "/tag/${encoded(tag)}", tag, tag_content(lang, tag, shown_items, number, more))
+            let content = tag_content(lang, tag, shown_items, number, more)
+            let own = ""
+            if reader(mut db, cookie, now_ms)? is .Some(user) {
+                let on = lekhapoth.store.follows(mut db, user.id, "tag", tag)?
+                own = follow_button(lang, "tag", tag, on, "/${lekhapoth.i18n.Lang.code(lang)}/tag/${encoded(tag)}")
+            }
+            shown(200, lang, site, "/tag/${encoded(tag)}", tag, "$own$content")
         }
         .Text { name } => {
             let code = lekhapoth.i18n.Lang.code(lang)
@@ -265,7 +290,7 @@ pub fn respond(mut app: App, host: str, path: str, query: str = "", client: str 
                         let response = page_response(mut app.registry.sites[site], lang, page, query, title, now_ms, cookie)?
                         if response.status == 200 || response.status == 404 || response.status == 410 {
                             let linked = page is .Reset || page is .Verify
-                            let personal = page is .SignIn || page is .SignUp || page is .Account || page is .Admin { .. } || page is .Library || page is .ReadingList { .. } || page is .Forgot || linked
+                            let personal = page is .SignIn || page is .SignUp || page is .Account || page is .Admin { .. } || page is .Library || page is .Following || page is .ReadingList { .. } || page is .Forgot || linked
                             let indexed = response.status == 200 && page != .Search && !personal
                             let number = page_number(query)
                             let here = "${page_path(page)}${if number > 1 && page is .Tag { .. } { "?page=$number" } else { "" }}"
@@ -273,8 +298,8 @@ pub fn respond(mut app: App, host: str, path: str, query: str = "", client: str 
                             response = with_head(move response, head)?
                         }
                         // A signed-in reader's chapter carries their own buttons.
-                        let own = page is .Read { .. } && !session_token(cookie).is_empty()
-                        if own || page is .SignIn || page is .SignUp || page is .Account || page is .Admin { .. } || page is .Library || page is .ReadingList { .. } || page is .Forgot || page is .Reset || page is .Verify {
+                        let own = (page is .Read { .. } || page is .Series { .. } || page is .Tag { .. }) && !session_token(cookie).is_empty()
+                        if own || page is .SignIn || page is .SignUp || page is .Account || page is .Admin { .. } || page is .Library || page is .Following || page is .ReadingList { .. } || page is .Forgot || page is .Reset || page is .Verify {
                             response = http.Response.with_header(move response, "cache-control", "private, no-store")
                         }
                         // The legal pages can be read before agreeing to them.
@@ -334,6 +359,7 @@ priv fn page_path(page: Page) -> str {
         .Verify => "/verify"
         .Admin { section } => if section.is_empty() { "/admin" } else { "/admin/$section" }
         .Library => "/library"
+        .Following => "/following"
         .ReadingList { slug } => "/library/lists/${encoded(slug)}"
         .Text { name } => "/$name"
     }
@@ -385,6 +411,7 @@ priv fn route_of(page: Page) -> lekhapoth.observe.Route {
         .Verify => .Auth
         .Admin { .. } => .Admin
         .Library => .Library
+        .Following => .Library
         .ReadingList { .. } => .Library
     }
 }

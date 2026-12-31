@@ -10,6 +10,7 @@ pub const MAX_IMPORT: u64 = 5000
 pub const HISTORY_SHOWN: u64 = 100
 /// Against the per-caller budget of 300 a minute.
 priv const WRITE_WEIGHT: u64 = 2
+priv const REPORT_WEIGHT: u64 = 30
 
 /// `/{lang}/library/{action}` as its parts.
 pub fn library_action(path: str) -> Option<(lekhapoth.i18n.Lang, str)> {
@@ -33,7 +34,7 @@ priv fn reader(mut db: bsqlite.Database, cookie: str, now_ms: i64) -> Option<lek
 
 /// Takes over what a browser kept: favourites and how far each item was read.
 /// A merge, so doing it twice or from a second browser loses nothing.
-priv fn import_library(mut db: bsqlite.Database, user_id: str, body: str, now_ms: i64) needs { std.sys.Fs } fails { bsqlite.Error, std.Malformed } {
+priv fn import_library(mut db: bsqlite.Database, user_id: str, body: str, now_ms: i64) needs { std.sys.Fs, std.sys.Random } fails { bsqlite.Error, std.Malformed, std.os.Errno } {
     let favourites = form_field(body, "favorites").split(",")
     let history = form_field(body, "history").split(",")
     if favourites.len() + history.len() > MAX_IMPORT { return }
@@ -49,6 +50,11 @@ priv fn import_library(mut db: bsqlite.Database, user_id: str, body: str, now_ms
         // Read again each time: the list's size is what bounds it.
         let .Some(list) = lekhapoth.store.reading_list(mut db, user_id, lekhapoth.store.FAVOURITES)? else { continue }
         lekhapoth.store.set_listed(mut db, list, item, true, now_ms)?
+    }
+    let follows = form_field(body, "follows").split(",")
+    for i in 0..std.num.min(follows.len(), MAX_IMPORT) {
+        if follows[i].is_empty() { continue }
+        let _ = follow(mut db, user_id, "series", follows[i], true, now_ms)?
     }
     for i in 0..history.len() {
         let pair = history[i].split(":")
@@ -93,7 +99,7 @@ priv fn act(mut db: bsqlite.Database, user_id: str, action: str, body: str, now_
     } else if action == "import" {
         import_library(mut db, user_id, body, now_ms)?
     } else {
-        return .None
+        return social_act(mut db, user_id, action, body, now_ms)?
     }
     .Some(())
 }
@@ -109,7 +115,9 @@ priv fn library_answer(mut app: App, sent: Submission, lang: lekhapoth.i18n.Lang
         let .Some(user) = reader(mut app.registry.sites[site], sent.cookie, now_ms)? else {
             return answer(see_other("/$code/signin"), tenant.id, .Library)
         }
-        if throttled(mut app, "write ${tenant.id} ${user.id}", WRITE_WEIGHT, std.sys.Clock.now()) > 0 {
+        // Reports reach people, so they are rationed harder.
+        let weight = if action == "report" { REPORT_WEIGHT } else { WRITE_WEIGHT }
+        if throttled(mut app, "write ${tenant.id} ${user.id}", weight, std.sys.Clock.now()) > 0 {
             return answer(plain(429, "too many changes, try again in a minute"), tenant.id, .Library)
         }
         if act(mut app.registry.sites[site], user.id, action, sent.body, now_ms)?.is_none() {
@@ -192,6 +200,7 @@ pub fn library_content(lang: lekhapoth.i18n.Lang, lists: Vec<lekhapoth.store.Rea
     b.void_element("input", [("type", "text"), ("name", "name"), ("maxlength", "100"), ("required", "required"), ("placeholder", t(lang, .ListName)), ("aria-label", t(lang, .ListName))])
     b.element("button", [("class", "button"), ("type", "submit")], t(lang, .NewList))
     b.close("form")
+    anchor(mut b, "${base(lang)}/following", "button", t(lang, .Following))
     b.element("h2", [], t(lang, .History))
     if history.is_empty() {
         b.element("p", [("class", "meta")], t(lang, .NothingSaved))
