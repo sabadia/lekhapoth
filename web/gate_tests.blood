@@ -1,0 +1,38 @@
+namespace lekhapoth.web
+
+test "the confirmation only ever leads back into this site" {
+    assert safe_next("/bn/read/x") == "/bn/read/x"
+    for bad in ["", "//evil.example", "https://evil.example", "/\\evil.example", "/bn/../x/y/z", "/api/v1/items", "bn"] {
+        assert safe_next(bad) == "/"
+    }
+    assert age_confirmed("a=1; age_ok=1") && !age_confirmed("age_ok=0") && !age_confirmed("xage_ok=1")
+}
+
+test "an adult tenant covers its pages until confirmed, a general one never" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("gate")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let control = lekhapoth.tenant.open_control(dir.path())?
+        defer bsqlite.Database.close(move control)
+        let adult = org("adult", "Adults")
+        lekhapoth.store.create_tenant(mut control, lekhapoth.store.Tenant {
+            id: adult.id.clone(), name: adult.name.clone(), rating: .Adult, suspended: false, default_language: "bn",
+        }, "adult.example", 1)?
+        lekhapoth.store.create_tenant(mut control, org("family", "Family"), "family.example", 1)?
+        let app = serving(dir.path())?
+        defer App.close(move app)
+
+        let gated = respond(mut app, "adult.example", "/bn").response
+        assert body_of(gated)?.contains("class=\"gate\"") && body_of(gated)?.contains("/age-ok?next=%2Fbn")
+        assert http.Response.header(gated, "rating") is .Some(_)
+        assert !body_of(respond(mut app, "adult.example", "/bn", "", "", "age_ok=1").response)?.contains("class=\"gate\"")
+        assert !body_of(respond(mut app, "adult.example", "/bn/terms").response)?.contains("class=\"gate\"")
+
+        let ok = respond(mut app, "adult.example", "/age-ok", "next=%2Fbn%2Fseries").response
+        assert ok.status == 303 && http.Response.header(ok, "location") == .Some("/bn/series")
+        assert (http.Response.header(ok, "set-cookie") ?? "").starts_with("age_ok=1;")
+
+        let family = respond(mut app, "family.example", "/bn").response
+        assert !body_of(family)?.contains("class=\"gate\"") && http.Response.header(family, "rating") is .None
+    }
+}

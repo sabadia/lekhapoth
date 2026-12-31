@@ -166,7 +166,7 @@ priv fn page_response(mut db: bsqlite.Database, lang: lekhapoth.i18n.Lang, page:
 
 /// The answer for one request, decided by the `Host` header first: an unknown
 /// host learns nothing about which paths exist.
-pub fn respond(mut app: App, host: str, path: str, query: str = "", client: str = "") -> Answer needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } {
+pub fn respond(mut app: App, host: str, path: str, query: str = "", client: str = "", cookie: str = "") -> Answer needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } {
     try {
         match lekhapoth.tenant.Registry.resolve(mut app.registry, host)? {
             .Unknown => answer(plain(404, "not found"), "", .Unmatched)
@@ -176,6 +176,7 @@ pub fn respond(mut app: App, host: str, path: str, query: str = "", client: str 
                 let preferred = lekhapoth.i18n.parse_lang(tenant.default_language) ?? .Bn
                 match parse_path(path) {
                     .Health => answer(plain(200, "ok ${tenant.id}"), tenant.id, .Health)
+                    .AgeOk => answer(confirm_age(query), tenant.id, .Redirect)
                     .Unprefixed { path: rest } => answer(redirect("/${lekhapoth.i18n.Lang.code(preferred)}$rest"), tenant.id, .Redirect)
                     .Asset { name } => {
                         match asset(app.assets, name) {
@@ -202,7 +203,14 @@ pub fn respond(mut app: App, host: str, path: str, query: str = "", client: str 
                         let title = lekhapoth.tenant.Registry.site_name(mut app.registry, tenant, site)?
                         let route = route_of(page)
                         let now_ms = std.sys.Clock.wall().ns / 1_000_000
-                        answer(page_response(mut app.registry.sites[site], lang, page, query, title, now_ms)?, tenant.id, route)
+                        let response = page_response(mut app.registry.sites[site], lang, page, query, title, now_ms)?
+                        // The legal pages can be read before agreeing to them.
+                        let legal = page is .Text { .. }
+                        if tenant.rating == .Adult && !legal && !age_confirmed(cookie) {
+                            let here = "/${lekhapoth.i18n.Lang.code(lang)}${page_path(page)}"
+                            response = covered(move response, age_gate(lang, here))?
+                        }
+                        answer(labelled(move response, tenant.rating), tenant.id, route)
                     }
                     .Missing { lang } => {
                         let title = lekhapoth.tenant.Registry.site_name(mut app.registry, tenant, site)?
@@ -226,6 +234,33 @@ priv fn labelled(move response: http.Response, rating: lekhapoth.domain.Rating) 
     http.Response.with_header(move marked, "x-content-rating", "adult")
 }
 
+/// A page's address after the language.
+priv fn page_path(page: Page) -> str {
+    match page {
+        .Home => ""
+        .SeriesList => "/series"
+        .Series { slug } => "/series/${encoded(slug)}"
+        .Read { slug } => "/read/${encoded(slug)}"
+        .Tags => "/tags"
+        .Tag { tag } => "/tag/${encoded(tag)}"
+        .Search => "/search"
+        .Text { name } => "/$name"
+    }
+}
+
+/// An HTML page with `overlay` first in its body; anything else unchanged.
+priv fn covered(move response: http.Response, overlay: str) -> http.Response fails { std.Malformed } {
+    if !response.content_type.starts_with("text/html") { return response }
+    let document = match response.body {
+        .Bytes(bytes) => std.text.from_utf8(bytes)?
+        _ => return response
+    }
+    let status = response.status
+    // The marker is this server's own: content is escaped and cannot hold it.
+    let changed = hypertext(status, document.replace("<body>", "<body>$overlay"))
+    http.Response.with_header(move changed, "cache-control", "private, no-store")
+}
+
 priv fn route_of(page: Page) -> lekhapoth.observe.Route {
     match page {
         .Home => .Home
@@ -240,9 +275,9 @@ priv fn route_of(page: Page) -> lekhapoth.observe.Route {
 }
 
 /// Answers a request and records it.
-pub fn App.handle(mut app: App, host: str, path: str, query: str = "", client: str = "") -> http.Response needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } {
+pub fn App.handle(mut app: App, host: str, path: str, query: str = "", client: str = "", cookie: str = "") -> http.Response needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } {
     let start = std.sys.Clock.now()
-    let got = respond(mut app, host, path, query, client)
+    let got = respond(mut app, host, path, query, client, cookie)
     let finished = lekhapoth.observe.Request {
         tenant: got.tenant.clone(),
         route: got.route,
@@ -269,7 +304,8 @@ layer Site(app: std.sync.Shared<std.sync.Mutex<App>>): http.Exchange needs { std
         // Set by cloudflared. The server listens on loopback only, so nothing
         // else can reach it to forge it.
         let client = (req.header("cf-connecting-ip") ?? "").clone()
-        .Reply(std.sync.Shared.with_mutex(app, { mut a => App.handle(mut a, host, path, query, client) }))
+        let cookie = (req.header("cookie") ?? "").clone()
+        .Reply(std.sync.Shared.with_mutex(app, { mut a => App.handle(mut a, host, path, query, client, cookie) }))
     }
 }
 
