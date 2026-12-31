@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.5.0](https://github.com/sabadia/lekhapoth/compare/v0.4.0...v0.5.0) (2026-12-31)
+
+
+### Features
+
+* add tenant hostnames and a search indexing switch ([#90](https://github.com/sabadia/lekhapoth/issues/90)) ([49312c9](https://github.com/sabadia/lekhapoth/commit/49312c92a9523ec1bade11effac218a4a492fa1c0d0fd4e6b6ca57aac80464fb)), refs [#89](https://github.com/sabadia/lekhapoth/issues/89)
+* allow listening on every interface ([#87](https://github.com/sabadia/lekhapoth/issues/87)) ([1587ae1](https://github.com/sabadia/lekhapoth/commit/1587ae1dce4c919dabc75378470ef7704b3ebbdd8ab1df2a65d032d9511e9435)), refs [#86](https://github.com/sabadia/lekhapoth/issues/86)
+
 ## [0.4.0](https://github.com/sabadia/lekhapoth/compare/v0.3.0...v0.4.0) (2026-12-31)
 
 
