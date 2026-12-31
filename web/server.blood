@@ -346,8 +346,9 @@ layer Site(app: std.sync.Shared<std.sync.Mutex<App>>): http.Exchange needs { std
     }
 }
 
-/// An IPv4 address to listen on, in host byte order. Never every interface: the
-/// server trusts `CF-Connecting-IP`, so only the tunnel may reach it.
+/// An IPv4 address to listen on, in host byte order. `0.0.0.0` is every
+/// interface: anyone who can then reach the port directly is believed about
+/// `CF-Connecting-IP`, which the rate limit counts by.
 pub fn parse_bind(text: str) -> Option<u32> {
     let parts = text.split(".")
     if parts.len() != 4 { return .None }
@@ -358,7 +359,6 @@ pub fn parse_bind(text: str) -> Option<u32> {
         if n > 255 { return .None }
         out = out * 256 + n
     }
-    if out == 0 { return .None }
     .Some(out.to_u32())
 }
 

@@ -1,8 +1,9 @@
 namespace lekhapoth.web
 
-test "the bind address is one IPv4 address, never every interface" {
+test "the bind address is one IPv4 address" {
     assert parse_bind("127.0.0.1") == .Some(2130706433)
-    for bad in ["0.0.0.0", "256.0.0.1", "1.2.3", "1.2.3.4.5", "localhost", "", "::1", "1.2.3.-4"] {
+    assert parse_bind("0.0.0.0") == .Some(0)
+    for bad in ["256.0.0.1", "1.2.3", "1.2.3.4.5", "localhost", "", "::1", "1.2.3.-4"] {
         assert parse_bind(bad) == .None
     }
 }
