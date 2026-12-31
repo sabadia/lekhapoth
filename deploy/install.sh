@@ -9,10 +9,10 @@ for tool in curl sqlite3 flock sha256sum; do
 done
 mkdir -p "$root/data" "$HOME/.config/systemd/user"
 chmod 700 "$root" "$root/data"
-install -m 700 "$here/update.sh" "$root/update.sh"
-install -m 644 "$here"/lekhapoth.service "$here"/lekhapoth-update.service "$here"/lekhapoth-update.timer "$HOME/.config/systemd/user/"
+install -m 700 "$here/update.sh" "$here/backup.sh" "$here/restore.sh" "$root/"
+install -m 644 "$here"/lekhapoth.service "$here"/lekhapoth-update.service "$here"/lekhapoth-update.timer "$here"/lekhapoth-backup.service "$here"/lekhapoth-backup.timer "$HOME/.config/systemd/user/"
 systemctl --user daemon-reload
 systemctl --user enable lekhapoth.service
-systemctl --user enable --now lekhapoth-update.timer
+systemctl --user enable --now lekhapoth-update.timer lekhapoth-backup.timer
 loginctl show-user "$(id -un)" -p Linger | grep -q yes || echo "install: run 'sudo loginctl enable-linger $(id -un)' so it runs while you are logged out"
 echo "installed; the timer fetches the newest release, or run $root/update.sh now"
